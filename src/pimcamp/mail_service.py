@@ -10,10 +10,11 @@ from typing import Any, Callable
 from .config import Config, MailAccountConfig
 from .errors import NotSubmittedError, PimcampError, unavailable
 from .identity import AmbiguousIdentityError, resolve_identity, validate_identity_evidence
+from .incoming import display_address, reply_addresses
 from .jsonio import canonical_json
 from .locators import LocatorStore, cannot_link, link_result
 from .mail_receipts import MailReplyReceipts
-from .schema import validate_public_address, validate_rfc3339_utc
+from .schema import validate_rfc3339_utc
 from .service import Service
 from .state import State
 
@@ -171,7 +172,7 @@ class AccountMailService:
     def get_message(self, locator: str) -> dict[str, Any]:
         record, account = self._authorized_locator(locator)
         adapter_id = self._resolve_locator(account, record["identity_evidence"])
-        message = self._service(account).read_adapter_message(adapter_id)
+        message = self._service(account).read_adapter_message(adapter_id, inbound_display=True)
         return {
             "account_id": account.account_id,
             "account_label": account.label,
@@ -190,10 +191,11 @@ class AccountMailService:
     def prepare_reply(self, locator: str, body_text: str) -> dict[str, Any]:
         record, account = self._authorized_locator(locator)
         adapter_id = self._resolve_locator(account, record["identity_evidence"])
-        message = self._service(account).read_adapter_message(adapter_id)
+        message = self._service(account).read_adapter_message(adapter_id, inbound_display=True)
         recipients = message["reply_to"] or message["from"][:1]
         if not recipients:
             raise PimcampError("invalid_request", "The source has no valid reply recipient.")
+        recipients = reply_addresses(recipients)
         subject = message["subject"]
         if subject[:3].lower() != "re:":
             subject = f"Re: {subject}"
@@ -277,7 +279,7 @@ class AccountMailService:
             if current_account.account_id != account.account_id:
                 raise PimcampError("permission_denied", "The source is outside the selected account.")
             adapter_id = self._resolve_locator(account, record["identity_evidence"])
-            source = self._service(account).read_adapter_message(adapter_id)
+            source = self._service(account).read_adapter_message(adapter_id, inbound_display=True)
             threading = source["threading"]
             composition = {
                 "kind": "reply",
@@ -439,7 +441,7 @@ def _summary(value: Any) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
     ):
         raise unavailable("The operations adapter returned an invalid message summary.")
     try:
-        senders = [validate_public_address(item) for item in value["from"]]
+        senders = [display_address(item) for item in value["from"]]
         received_at = validate_rfc3339_utc(value["received_at"])
     except PimcampError as exc:
         raise unavailable("The operations adapter returned an invalid message summary.") from exc

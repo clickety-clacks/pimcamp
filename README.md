@@ -191,6 +191,15 @@ evidence. Requests are not access-logged. Sessions are process-local and volatil
 config/grant/address changes require a runner restart, then browser renewal.
 The runner supplies no SMTP status reconciler: uncertain sends stay unknown.
 
+Incoming v2 address metadata is display data. Malformed incoming addresses or
+control characters in display names remain listable and readable, with sanitized
+display text and `sendable: false` on the affected address. The reader marks them
+as not sendable. This marker is never accepted in an outgoing address. Reply
+preparation rejects an unsendable selected source recipient with `invalid_request`;
+it does not guess a replacement or repair the address. A valid Reply-To can still
+supply the reply recipients. Configured From and outgoing recipients retain their
+strict validation. Valid incoming addresses keep their existing shape.
+
 An operations command used for stable links must return `identity_evidence`
 with each listed message when `include_identity_evidence` is true. The closed
 object has `namespace`, `key`, `continuity` (`native` or `mapped`), `backend`,
