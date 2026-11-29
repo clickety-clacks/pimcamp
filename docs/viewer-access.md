@@ -23,9 +23,25 @@ it does not union the two lists. In default mode the new list grants nothing.
 The runner still uses `ServeIdentityVerifier` and the existing
 `Tailscale-User-Login` assertion through `identity_verifier`. The boundary is the
 existing private Serve proxy replacing that header, the loopback-only listener,
-and the explicit account list. Tagged nodes have no authenticated user assertion
-and cannot establish a session. Missing or empty assertions are denied, including
-on requests carrying a previously issued session cookie. This is not a public
+and the explicit account list. [Tailscale documents that Serve does not populate
+identity headers for traffic from tagged devices](https://tailscale.com/docs/features/tailscale-serve#identity-headers).
+Such requests have no user assertion and cannot establish a session. The verifier
+also rejects blank values and non-user markers (`tagged-devices` and `tag:`
+identities), rather than treating them as logins. Missing assertions are denied,
+including on requests carrying a previously issued session cookie.
+
+In both access modes, the actual listener inspects the original HTTP field names
+before WSGI replaces hyphens with underscores. Identity fields must use the
+canonical hyphenated name (HTTP case variations are accepted), once each.
+Underscore variants, duplicates, conflicts and folded identity fields are rejected
+with HTTP 400 before application dispatch. Comma-joined login values are refused
+by the verifier. This preserves the distinction between the canonical field Serve
+replaces and a different client field that WSGI would otherwise collapse into it.
+See [CPython's WSGI header projection](https://github.com/python/cpython/blob/v3.12.3/Lib/wsgiref/simple_server.py#L102-L110).
+The no-user marker is also illustrated in the upstream
+[tagged-device identity discussion](https://github.com/tailscale/tailscale/issues/4605).
+
+This is not a public
 header authentication scheme; direct untrusted access to the listener is outside
 the deployment boundary. No additional enrollment or verification step is added.
 

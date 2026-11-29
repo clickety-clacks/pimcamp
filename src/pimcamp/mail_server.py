@@ -18,7 +18,14 @@ class ServeIdentityVerifier:
     """
 
     def authenticate(self, headers: dict[str, str]) -> str | None:
-        return headers.get("tailscale-user-login") or None
+        login = headers.get("tailscale-user-login", "").strip()
+        if (
+            not login or login.casefold() == "tagged-devices"
+            or login.casefold().startswith("tag:")
+            or any(char in login for char in ",\r\n")
+        ):
+            return None
+        return login
 
 
 def create_application(config: Config) -> MailHTTPApplication:
@@ -38,6 +45,31 @@ def create_application(config: Config) -> MailHTTPApplication:
 
 
 class _PrivateRequestHandler(WSGIRequestHandler):
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        # Inspect original field names and multiplicity before get_environ()
+        # replaces hyphens with underscores and joins duplicate field values.
+        identity_fields = {
+            "tailscale_user_login": "tailscale-user-login",
+            "tailscale_user_name": "tailscale-user-name",
+            "tailscale_user_profile_pic": "tailscale-user-profile-pic",
+        }
+        seen = set()
+        for name, value in self.headers.raw_items():
+            normalized = name.replace("-", "_").lower()
+            if normalized not in identity_fields:
+                continue
+            if (
+                name.lower() != identity_fields[normalized]
+                or normalized in seen
+                or "\r" in value or "\n" in value
+            ):
+                self.send_error(400, "Ambiguous identity headers")
+                return False
+            seen.add(normalized)
+        return True
+
     def log_message(self, format: str, *args: object) -> None:
         # The default access log includes the requested message locator. Do not
         # persist private paths, query strings or request headers in that log.
