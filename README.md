@@ -179,8 +179,11 @@ The executable `scripts/pimcamp-mail --config /private/pimcamp/config.json --por
 mounts the WSGI application on `127.0.0.1` only, behind an existing private
 Tailscale Serve HTTPS proxy. The port is an example and must be explicitly chosen.
 The runner consumes the proxy-replaced `Tailscale-User-Login` assertion and an
-explicit server-side `mail_principals` mapping. Missing assertions or grants deny
-access; URLs, network membership and CLI credentials confer no browser grants.
+explicit server-side `mail_principals` mapping by default. The opt-in
+`mail_access_mode: "tailnet_serve_user"` instead grants any Serve-authenticated
+user only `mail_access_account_ids`, an explicit list of configured accounts.
+Missing user assertions or account grants deny access. See the
+[viewer access design note](docs/viewer-access.md) for configuration and scope.
 This assumes the approved private Serve ingress; the loopback listener is not a
 general-purpose header-authenticated public endpoint. It does not configure Serve
 or start a service on installation. Real proxy/login behavior remains activation
@@ -364,7 +367,9 @@ The base configuration below is the `pimcamp.v1` shape. A v2 deployment may
 add top-level `mail_origin` (an HTTPS origin), `mail_accounts` and `mail_principals`.
 The last is an explicit map of one approved operator login to approved local
 account IDs, for example `{"operator@example.test": ["account-a", "account-b"]}`;
-no mapping means no browser access, and unknown account IDs are rejected.
+in the default `principal_map` access mode, no mapping means no browser access.
+Alternatively, set `mail_access_mode` to `tailnet_serve_user` with an explicit
+`mail_access_account_ids` list. Unknown account IDs are rejected in either scope.
 Each entry in
 `mail_accounts` has `label`, `operations_adapter`, `primary_from`,
 `selectable_from`, `alias_discovery_state`, and `identity_capability`; stable links

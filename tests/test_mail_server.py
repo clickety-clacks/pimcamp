@@ -176,5 +176,101 @@ class MailServerCase(unittest.TestCase):
         self.assertEqual([], self.fixture.calls_for("send"))
 
 
+class RawIdentityIngressCase(unittest.TestCase):
+    """Real HTTP bytes through create_server, before WSGI name conversion."""
+
+    def setUp(self):
+        self.fixture = fixtures.MailV2Case("runTest")
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+
+    def application(self, mode):
+        raw = json.loads(self.fixture.config_path.read_text())
+        raw["mail_access_mode"] = mode
+        raw["mail_access_account_ids"] = ["account-a"]
+        # Even an accidental mapping must not make a no-user marker a user.
+        raw["mail_principals"] = {"tagged-devices": ["account-a"]}
+        if mode == "principal_map":
+            raw["mail_principals"] = {"operator@example.test": ["account-a"]}
+        self.fixture.config_path.write_text(json.dumps(raw))
+        return create_application(load(self.fixture.config_path))
+
+    def request(self, server, fields):
+        worker = threading.Thread(target=server.handle_request)
+        worker.start()
+        request = ("POST /mail/api/session HTTP/1.1\r\n"
+                   "Host: localhost\r\n"
+                   f"Origin: {fixtures.ORIGIN}\r\n"
+                   "Content-Length: 2\r\n"
+                   "Connection: close\r\n" + fields + "\r\n{}")
+        try:
+            with socket.create_connection(server.server_address, timeout=5) as connection:
+                connection.sendall(request.encode("ascii"))
+                response = bytearray()
+                while chunk := connection.recv(65536):
+                    response.extend(chunk)
+            head, body = bytes(response).split(b"\r\n\r\n", 1)
+            return int(head.split(b" ", 2)[1]), body
+        finally:
+            worker.join(timeout=5)
+            self.assertFalse(worker.is_alive())
+
+    def test_canonical_user_assertion_in_both_modes(self):
+        for mode in ("principal_map", "tailnet_serve_user"):
+            with self.subTest(mode=mode), create_server(self.application(mode), 0) as server:
+                for name in ("Tailscale-User-Login", "tailscale-user-login", "TAILSCALE-USER-LOGIN"):
+                    status, body = self.request(server, f"{name}: operator@example.test\r\n")
+                    self.assertEqual(200, status, body)
+                    self.assertEqual("operator@example.test", json.loads(body)["principal_id"])
+                    self.assertEqual(["account-a"], [a["account_id"] for a in json.loads(body)["accounts"]])
+        self.assertEqual([], self.fixture.calls_for("send"))
+
+    def test_noncanonical_identity_names_never_reach_wsgi(self):
+        from unittest.mock import Mock
+        for mode in ("principal_map", "tailnet_serve_user"):
+            app = Mock(wraps=self.application(mode))
+            with self.subTest(mode=mode), create_server(app, 0) as server:
+                for name in ("Tailscale_User_Login", "Tailscale-User_Login", "Tailscale_User-Login",
+                             "TAILSCALE_USER_LOGIN", "Tailscale_User_Name", "Tailscale_User_Profile_Pic"):
+                    for canonical in ("", "Tailscale-User-Login: operator@example.test\r\n"):
+                        with self.subTest(name=name, canonical=bool(canonical)):
+                            status, _ = self.request(server, canonical + f"{name}: operator@example.test\r\n")
+                            self.assertEqual(400, status)
+                app.assert_not_called()
+        self.assertEqual([], self.fixture.calls_for("send"))
+
+    def test_duplicate_conflicting_and_folded_fields_never_reach_wsgi(self):
+        from unittest.mock import Mock
+        for mode in ("principal_map", "tailnet_serve_user"):
+            app = Mock(wraps=self.application(mode))
+            with self.subTest(mode=mode), create_server(app, 0) as server:
+                for fields in (
+                    "Tailscale-User-Login: operator@example.test\r\nTailscale-User-Login: operator@example.test\r\n",
+                    "Tailscale-User-Login: operator@example.test\r\ntailscale-user-login: other@example.test\r\n",
+                    "Tailscale-User-Login: operator@example.test\r\nTailscale_User_Login: other@example.test\r\n",
+                    "Tailscale_User_Login: operator@example.test\r\nTailscale-User-Login: other@example.test\r\n",
+                    "Tailscale-User-Login: operator@example.test\r\nTailscale-User-Name: A\r\nTailscale-User-Name: B\r\n",
+                    "Tailscale-User-Login: operator@example.test\r\n other@example.test\r\n",
+                ):
+                    with self.subTest(fields=fields):
+                        self.assertEqual(400, self.request(server, fields)[0])
+                app.assert_not_called()
+        self.assertEqual([], self.fixture.calls_for("send"))
+
+    def test_missing_blank_tagged_and_no_user_assertions_deny_session(self):
+        for mode in ("principal_map", "tailnet_serve_user"):
+            with self.subTest(mode=mode), create_server(self.application(mode), 0) as server:
+                for fields in (
+                    "", "Tailscale-User-Login:\r\n", "Tailscale-User-Login:   \r\n",
+                    "Tailscale-User-Name: tagged-node\r\n",
+                    "Tailscale-User-Login: tagged-devices\r\n",
+                    "Tailscale-User-Login: tag:service\r\n",
+                    "Tailscale-User-Login: operator@example.test,other@example.test\r\n",
+                ):
+                    with self.subTest(fields=fields):
+                        self.assertEqual(403, self.request(server, fields)[0])
+        self.assertEqual([], self.fixture.calls_for("send"))
+
+
 if __name__ == "__main__":
     unittest.main()
