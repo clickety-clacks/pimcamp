@@ -74,6 +74,8 @@ class Config:
     mail_accounts: dict[str, MailAccountConfig]
     mail_origin: str | None
     mail_principals: dict[str, frozenset[str]] = field(default_factory=dict)
+    mail_access_mode: str = "principal_map"
+    mail_access_account_ids: frozenset[str] = frozenset()
 
     def authenticate(self, credential: str) -> Client | None:
         digest = hashlib.sha256(credential.encode("utf-8")).hexdigest()
@@ -118,6 +120,8 @@ def load(path: Path | None = None) -> Config:
             "mail_accounts",
             "mail_origin",
             "mail_principals",
+            "mail_access_mode",
+            "mail_access_account_ids",
         }
     ):
         raise unavailable("Pimcamp deployment configuration is invalid.")
@@ -134,6 +138,7 @@ def load(path: Path | None = None) -> Config:
     observation = _adapter(raw["observation_adapter"], "observation")
     fingerprint = hashlib.sha256(canonical_json(operations.raw)).hexdigest()
     mail_origin = _mail_origin(raw.get("mail_origin"))
+    access_mode, access_accounts = _mail_access(raw, set(mail_accounts))
     return Config(
         credentials=credentials,
         adapter_wait_seconds=float(wait),
@@ -143,6 +148,8 @@ def load(path: Path | None = None) -> Config:
         operations_fingerprint=fingerprint,
         mail_accounts=mail_accounts,
         mail_origin=mail_origin,
+        mail_access_mode=access_mode,
+        mail_access_account_ids=access_accounts,
         mail_principals=_mail_principals(raw.get("mail_principals", {}), set(mail_accounts)),
     )
 
@@ -239,6 +246,22 @@ def _mail_accounts(value: Any) -> dict[str, MailAccountConfig]:
             address=address,
         )
     return accounts
+
+
+def _mail_access(raw: dict[str, Any], account_ids: set[str]) -> tuple[str, frozenset[str]]:
+    mode = raw.get("mail_access_mode", "principal_map")
+    if mode not in ("principal_map", "tailnet_serve_user"):
+        raise unavailable("Pimcamp mail access mode is invalid.")
+    accounts = raw.get("mail_access_account_ids", [])
+    if (
+        not isinstance(accounts, list)
+        or any(not isinstance(account, str) or not account for account in accounts)
+        or len(set(accounts)) != len(accounts)
+        or not set(accounts).issubset(account_ids)
+        or (mode == "tailnet_serve_user" and "mail_access_account_ids" not in raw)
+    ):
+        raise unavailable("Pimcamp mail access accounts are invalid.")
+    return mode, frozenset(accounts)
 
 
 def _mail_principals(value: Any, account_ids: set[str]) -> dict[str, frozenset[str]]:

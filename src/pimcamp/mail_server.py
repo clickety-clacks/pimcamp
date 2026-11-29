@@ -25,8 +25,13 @@ def create_application(config: Config) -> MailHTTPApplication:
     if config.mail_origin is None:
         raise ValueError("The private HTTPS mail origin must be configured.")
     # Startup snapshot: changes require restarting the runner. There are no
-    # grants derived from CLI credentials, saved accounts or network membership.
+    # grants derived from CLI credentials or saved accounts.
     grants = dict(config.mail_principals)
+    if config.mail_access_mode == "tailnet_serve_user":
+        accounts = config.mail_access_account_ids
+        return MailHTTPApplication(
+            config, ServeIdentityVerifier(), lambda principal: accounts,
+        )
     return MailHTTPApplication(
         config, ServeIdentityVerifier(), lambda principal: grants.get(principal, ()),
     )
