@@ -164,6 +164,7 @@ function mailAppFixture({
       calls.message.push(locator);
       const response = messageQueue.shift();
       if (response instanceof Error) throw response;
+      if (response) return structuredClone(response);
       return {
         account_id: "account-1",
         account_label: "Work",
@@ -1421,4 +1422,25 @@ test("multiple verified From choices require a saved human choice", () => {
   assert.equal(mailState.choosePreparedFrom(null, choices[1], choices), null);
   assert.equal(mailState.choosePreparedFrom({ address: "WORK@example.invalid" }, choices[0], choices), choices[1]);
   assert.equal(mailState.choosePreparedFrom(null, choices[0], [choices[0]]), choices[0]);
+});
+
+
+test("unsendable incoming metadata is inert display text and does not submit", async () => {
+  const source = {
+    from: [{ name: "Synthetic <script>sender</script>", address: "local-only", sendable: false }],
+    to: [], cc: [], reply_to: [], subject: "Synthetic", date: null
+  };
+  const app = mailAppFixture({
+    messageResponses: [{ account_id: "account-1", account_label: "Work", locator: "locator-1",
+                         source, body_parts: [{ media_type: "text/plain", content_utf8: "Synthetic body" }] }],
+    prepares: [new Error("The source reply recipient is not sendable.")]
+  });
+  await app.settle();
+  const lines = app.elements.get("source-from").children;
+  assert.equal(lines.length, 1);
+  assert.match(lines[0].textContent, /local-only/);
+  assert.match(lines[0].textContent, /not sendable/);
+  assert.match(lines[0].textContent, /<script>/);
+  assert.equal(lines[0].children.length, 0);
+  assert.equal(app.calls.submit.length, 0);
 });

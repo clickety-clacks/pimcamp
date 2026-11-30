@@ -7,6 +7,7 @@ from typing import Any
 from .adapters import CommandOperationsAdapter
 from .config import Config
 from .errors import PimcampError, unavailable
+from .incoming import display_address
 from .jsonio import canonical_json
 from .receipts import Mutation, ReceiptStore, replay
 from .schema import validate_public_address, validate_rfc3339_utc
@@ -111,7 +112,7 @@ class Service:
         return self.read_adapter_message(adapter_id, deadline)
 
     def read_adapter_message(
-        self, adapter_id: str, deadline: float | None = None
+        self, adapter_id: str, deadline: float | None = None, *, inbound_display: bool = False
     ) -> dict[str, Any]:
         result = self.operations.call(
             "read", {"adapter_id": adapter_id}, deadline or self._deadline()
@@ -130,7 +131,8 @@ class Service:
         for field in ("from", "to", "cc", "reply_to"):
             if not isinstance(result[field], list):
                 raise unavailable("The operations adapter returned an invalid message.")
-            result[field] = [_adapter_address(item) for item in result[field]]
+            normalize = display_address if inbound_display else _adapter_address
+            result[field] = [normalize(item) for item in result[field]]
         if not isinstance(result["subject"], str) or not isinstance(result["threading"], dict):
             raise unavailable("The operations adapter returned an invalid message.")
         result["sent_at"] = _adapter_time(result["sent_at"])

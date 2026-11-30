@@ -280,7 +280,8 @@
     if (!value || typeof value !== "object") return "";
     const address = singleLine(value.address);
     const name = singleLine(value.name);
-    return name && address ? `${name} <${address}>` : address || name;
+    const display = name && address ? `${name} <${address}>` : address || name;
+    return value.sendable === false ? `${display || "Address unavailable"} (not sendable)` : display;
   }
 
   function singleLine(value) {
