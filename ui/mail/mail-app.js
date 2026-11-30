@@ -298,7 +298,15 @@
     }
     state.sourceSubject = typeof source.subject === "string" ? source.subject : "";
     state.accountId = accountId;
-    byId("account-badge").textContent = `Account · ${account.label}`;
+    byId("account-badge").textContent = account.label;
+    const senders = Array.isArray(source.from) ? source.from : [source.from];
+    const names = senders.map(sender => {
+      if (sender?.sendable === false) return formatAddress(sender);
+      return singleLine(sender?.name) || formatAddress(sender);
+    }).filter(Boolean);
+    byId("sender-name").textContent = names.join(", ") || "Unknown sender";
+    byId("sender-mark").textContent = Array.from(names[0] || "?")[0].toLocaleUpperCase();
+    byId("editor-context").textContent = account.label + " · " + (state.sourceSubject || "(No subject)");
     appendTextLines(byId("source-from"), source.from);
     appendTextLines(byId("source-to"), source.to);
     const cc = Array.isArray(source.cc) ? source.cc : source.cc ? [source.cc] : [];
@@ -308,7 +316,7 @@
     byId("source-reply-to-row").hidden = replyTo.length === 0;
     appendTextLines(byId("source-reply-to"), replyTo);
     byId("source-date").textContent = source.sent_at || source.received_at || source.date || "Date unavailable";
-    byId("source-subject").textContent = typeof source.subject === "string" ? source.subject : "(No subject)";
+    byId("source-subject").textContent = state.sourceSubject.trim() || "(No subject)";
     const body = textTools.sourceText(payload);
     byId("source-body").textContent = body || "No readable message text is available.";
   }
@@ -361,11 +369,12 @@
     } else if (!state.fromChoices.length) {
       byId("from-help").textContent = "No verified From identity is available. The reply is saved, but cannot be sent.";
     } else {
-      byId("from-help").textContent = "Choose the identity that will send this reply.";
+      byId("from-help").textContent = "";
     }
     setAddressTextarea(byId("reply-to"), draft.to);
     setAddressTextarea(byId("reply-cc"), draft.cc);
     setAddressTextarea(byId("reply-bcc"), draft.bcc);
+    byId("copies").open = Boolean(draft.cc?.length || draft.bcc?.length);
     byId("reply-subject").value = draft.subject || "";
     byId("reply-body").value = draft.body_text || "";
     state.formBound = true;
@@ -486,7 +495,7 @@
     button.disabled = statusBlocksSubmit() || !valid;
     byId("send-hint").textContent = prepareCorrection
       ? "Preparing a corrected reply will not send it. Review the new operation before activating Send reply."
-      : "Mail is sent only when you activate Send reply.";
+      : "";
     updateFormAvailability();
   }
 
@@ -588,7 +597,7 @@
       }
     } else if (normalized === "not_submitted" && state.draft.retry_eligible) {
       composerCard.dataset.state = "ready";
-      showComposerMessage("The reply is prepared but has not been sent. Review it, then choose Send reply if you want to submit it.");
+      showComposerMessage("");
       showDraftState("Draft saved; ready for your review", "saved");
     } else if (normalized === "not_submitted") {
       showComposerMessage("Pimcamp has not confirmed that this operation is eligible for retry. Keep this operation; do not retry.", "error");
@@ -780,7 +789,9 @@
       renderMessage(message);
       gate.hidden = true;
       view.hidden = false;
+      displayScreen();
       await prepareAndRestore();
+      byId("open-reply").disabled = view.hidden;
     } catch (error) {
       if (isSessionError(error)) {
         await requireRenewal();
@@ -837,6 +848,9 @@
 
   function hidePrivateContent({ clearAuthorization = false } = {}) {
     view.hidden = true;
+    for (const id of ["sender-name", "sender-mark", "editor-context"]) byId(id).textContent = "";
+    byId("open-reply").disabled = true;
+    byId("message-details").open = false;
     byId("source-from").replaceChildren();
     byId("source-to").replaceChildren();
     byId("source-cc").replaceChildren();
@@ -1302,9 +1316,25 @@
     }
   }
 
+  function displayScreen(moveFocus = false) {
+    const editing = window.history?.state?.replyLocator === state.locator;
+    byId("reader").hidden = editing;
+    byId("editor").hidden = !editing;
+    if (moveFocus && !view.hidden) {
+      byId(editing ? "composer-heading" : "open-reply").focus();
+    }
+  }
+
+  byId("open-reply").addEventListener("click", () => {
+    window.history.pushState({replyLocator: state.locator}, "");
+    displayScreen(true);
+  });
+  byId("back-message").addEventListener("click", () => window.history.back());
+  window.addEventListener("popstate", () => displayScreen(true));
   form.addEventListener("input", () => { queueSave(); scheduleEditingActivity(); });
   form.addEventListener("change", () => { queueSave(); scheduleEditingActivity(); });
-  form.addEventListener("submit", submitReply);
+  form.addEventListener("submit", event => event.preventDefault());
+  byId("send-reply").addEventListener("click", submitReply);
   byId("discard-draft").addEventListener("click", discardDraft);
   byId("new-reply").addEventListener("click", startNewReply);
   byId("logout-session").addEventListener("click", logoutSession);

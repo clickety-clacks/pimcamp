@@ -200,6 +200,7 @@ function mailAppFixture({
     }
   };
   const elementIds = [
+    "copies", "reader", "editor", "editor-context", "sender-name", "sender-mark", "message-details", "open-reply", "back-message",
     "main", "gate", "gate-title", "gate-message", "gate-actions", "continue-session", "retry-open", "spinner", "logout-session",
     "mail-view", "draft-state", "notice", "source-heading", "account-badge", "source-from", "source-to",
     "source-cc-row", "source-cc", "source-reply-to-row", "source-reply-to", "source-date", "source-subject",
@@ -709,7 +710,7 @@ test("mail app restores verified From choices and operation without preparing or
   const from = app.elements.get("reply-from");
   assert.equal(app.elements.get("gate").hidden, true);
   assert.equal(app.elements.get("mail-view").hidden, false);
-  assert.equal(app.elements.get("account-badge").textContent, "Account · Work");
+  assert.equal(app.elements.get("account-badge").textContent, "Work");
   assert.equal(app.elements.get("source-subject").textContent, "Fixture");
   assert.ok(from.children.some(option => option.value === "work@example.invalid"));
   assert.equal(from.value, "work@example.invalid");
@@ -881,7 +882,7 @@ test("an activity response cannot extend the absolute session deadline or author
   await app.settle();
   const operationId = app.savedDraft.operation_id;
 
-  await app.elements.get("reply-form").emit("submit");
+  await app.elements.get("send-reply").emit("click");
   await app.settle();
 
   assert.equal(app.calls.activity.length, 1);
@@ -1107,7 +1108,7 @@ test("expired activity never submits and renewal checks the same operation befor
   await app.settle();
   assert.equal(app.elements.get("send-reply").textContent, "Retry send");
 
-  await app.elements.get("reply-form").emit("submit");
+  await app.elements.get("send-reply").emit("click");
   await app.settle();
   assert.equal(app.calls.submit.length, 0);
   assert.equal(app.savedDraft.operation_id, "op-expired-send");
@@ -1120,7 +1121,7 @@ test("expired activity never submits and renewal checks the same operation befor
   assert.equal(app.calls.submit.length, 0);
   assert.equal(app.elements.get("send-reply").textContent, "Retry send");
 
-  await app.elements.get("reply-form").emit("submit");
+  await app.elements.get("send-reply").emit("click");
   await app.settle();
   assert.equal(app.calls.submit.length, 1);
   assert.equal(app.calls.submit[0].operationId, "op-expired-send");
@@ -1308,7 +1309,7 @@ test("corrected payload after proven non-submission prepares a new operation and
   assert.equal(app.elements.get("send-reply").textContent, "Prepare corrected reply");
   assert.equal(app.elements.get("send-reply").disabled, false);
 
-  await app.elements.get("reply-form").emit("submit");
+  await app.elements.get("send-reply").emit("click");
   await app.settle();
 
   assert.equal(app.calls.prepare.length, 1);
@@ -1334,7 +1335,7 @@ test("corrected payload after proven non-submission prepares a new operation and
   assert.equal(restored.elements.get("send-reply").textContent, "Send reply");
   assert.equal(restored.elements.get("send-reply").disabled, false);
 
-  await restored.elements.get("reply-form").emit("submit");
+  await restored.elements.get("send-reply").emit("click");
   await restored.settle();
 
   assert.equal(restored.calls.prepare.length, 0);
@@ -1366,7 +1367,7 @@ test("an unchanged proven not-submitted reply retries only after explicit activa
   assert.equal(app.calls.submit.length, 0);
   assert.equal(app.elements.get("send-reply").textContent, "Retry send");
 
-  await app.elements.get("reply-form").emit("submit");
+  await app.elements.get("send-reply").emit("click");
   await app.settle();
 
   assert.equal(app.calls.prepare.length, 0);
@@ -1436,6 +1437,10 @@ test("unsendable incoming metadata is inert display text and does not submit", a
     prepares: [new Error("The source reply recipient is not sendable.")]
   });
   await app.settle();
+  const sender = app.elements.get("sender-name");
+  assert.match(sender.textContent, /local-only.*not sendable/);
+  assert.match(sender.textContent, /<script>/);
+  assert.equal(sender.children.length, 0);
   const lines = app.elements.get("source-from").children;
   assert.equal(lines.length, 1);
   assert.match(lines[0].textContent, /local-only/);

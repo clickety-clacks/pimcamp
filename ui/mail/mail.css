@@ -238,3 +238,78 @@ dt { color: var(--muted); }
   .panel, .card, .review-box, .message-body, .field input, .field select, .field textarea, .button { border: 1px solid CanvasText; }
   .button--primary { color: ButtonText; background: ButtonFace; }
 }
+
+/* A single reading column shared by the message and its reply. */
+:root { --paper: #fbfaf6; --ink: #202b27; --mail-accent: #315e4b; }
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #202522; --ink: #f2f0e9; --mail-accent: #a8d5bd; }
+}
+body, .topbar { background: var(--paper); color: var(--ink); }
+.topbar__inner { justify-content: flex-start; min-height: 60px; max-width: 88rem; }
+.brand { font: bold 1.35rem Georgia, serif; letter-spacing: -.04em; }
+.brand__mark { position: relative; width: 1.45rem; height: 1.05rem; overflow: hidden; border: 2px solid var(--mail-accent); border-radius: 3px; background: transparent; }
+.brand__mark::before { content: ""; position: absolute; width: 1rem; height: 1rem; top: -.55rem; transform: rotate(45deg); border: 2px solid var(--mail-accent); }
+.private-label { margin-left: .15rem; padding: 0 0 0 .85rem; border: 0; border-left: 1px solid var(--line-strong); border-radius: 0; font-weight: 450; }
+.page-shell { max-width: 51rem; padding: 0 clamp(1.25rem, 5vw, 3.25rem) 4rem; }
+.session-bar { display: flex; justify-content: flex-end; margin: .4rem 0 .6rem; }
+.session-bar button, #back-message, summary { background: transparent; color: var(--mail-accent); cursor: pointer; font-size: .875rem; font-weight: 600; }
+.session-bar button, #back-message { min-height: 44px; padding: 0; border: 0; }
+.session-bar button { color: var(--muted); font-weight: 450; }
+#source-subject, #composer-heading { font: normal clamp(2.25rem, 4.7vw, 3.85rem)/1.05 Georgia, "Times New Roman", serif; letter-spacing: -.047em; overflow-wrap: anywhere; text-wrap: balance; }
+.sender { display: flex; align-items: center; gap: .7rem; margin-top: 1.35rem; overflow-wrap: anywhere; }
+#sender-mark { display: grid; place-items: center; flex: none; width: 2.2rem; height: 2.2rem; border-radius: 50%; color: var(--mail-accent); background: var(--accent-soft); font-family: Georgia, serif; }
+summary { padding: .7rem 0; min-height: 44px; width: fit-content; }
+#message-details { border-bottom: 1px solid var(--line-strong); padding-bottom: .45rem; }
+.message-meta { border: 0; padding: .5rem 0 1rem; }
+.message-meta__row { grid-template-columns: 4rem minmax(0, 1fr); }
+.message-body { min-height: 0; max-height: none; overflow: visible; padding: 0; border: 0; background: none; font: 1.11rem/1.72 var(--font); margin: 1.7rem 0 2rem; }
+.button--primary { background: var(--mail-accent); color: var(--paper); }
+#open-reply { width: auto; min-width: 7rem; }
+#back-message { margin-bottom: .65rem; }
+.editor-heading { padding-bottom: 1.25rem; border-bottom: 1px solid var(--line-strong); }
+#editor-context { margin-top: .65rem; overflow-wrap: anywhere; }
+.draft-state { text-align: left; margin-top: .3rem; }
+#reply-form { margin-top: .75rem; }
+.field { display: grid; grid-template-columns: 5rem minmax(0, 1fr); align-items: baseline; border-bottom: 1px solid var(--line); margin: 0; gap: .45rem; }
+.field label { color: var(--muted); font-size: .875rem; }
+.field input, .field select, .field textarea { min-height: 44px; border: none; background: transparent; border-radius: 0; padding: .65rem .2rem; }
+.field select option { background: var(--surface); }
+#from-help, #recipient-help { font-size: .8rem; margin-bottom: .5rem; }
+.field-help { grid-column: 2; }
+.field:has(#reply-body) { display: block; border: none; margin-top: 1rem; }
+#reply-body { min-height: 10rem; line-height: 1.65; }
+#body-help { text-align: right; }
+.review-box { padding: .15rem .75rem; margin: .75rem 0; }
+.review-meta { padding-top: .5rem; }
+.review-body { padding-bottom: .75rem; }
+@media (max-width: 480px) {
+  .session-bar { margin-bottom: 0; }
+  .field { grid-template-columns: 3.6rem minmax(0, 1fr); }
+  .message-body { font-size: 1.03rem; }
+}
+#open-reply { margin-left: auto; flex-shrink: 0; min-width: 5rem; }
+.sender strong { min-width: 0; }
+.session-bar { position: absolute; top: 8px; right: max(1rem, calc((100vw - 84rem)/2)); margin: 0; }
+#mail-view { padding-top: clamp(1.7rem, 5vw, 4rem); }
+#editor .editor-heading { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: baseline; }
+#composer-heading { font-size: clamp(2rem, 4vw, 2.8rem); }
+#composer-heading:focus { outline: none; }
+#editor-context { grid-row: 2; grid-column: 1 / -1; }
+#editor .draft-state { grid-column: 2; grid-row: 1; }
+.field-help:empty, .form-message:empty, .send-hint:empty { display: none; }
+.field:not(:focus-within) #recipient-help { display: none; }
+#reply-form { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: .5rem clamp(.85rem, 2vw, 1.5rem) 1.2rem; }
+#reply-body { padding-left: 0; }
+.form-actions { padding-top: .6rem; }
+@media (max-width: 480px) {
+  .form-actions .button { width: auto; }
+  #editor .editor-heading { grid-template-columns: 1fr; }
+  #editor .draft-state { grid-column: 1; grid-row: 3; }
+  .session-bar { right: .85rem; }
+}
+.field textarea:not(#reply-body) { field-sizing: content; max-height: 10rem; }
+@media (max-width: 480px) {
+  .field:has(#reply-from), .field:has(#reply-to) { display: block; padding-top: .5rem; }
+  .field:has(#reply-from) label, .field:has(#reply-to) label { margin: 0; }
+  #reply-to { min-height: 3.25rem; }
+}
