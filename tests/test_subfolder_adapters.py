@@ -20,13 +20,13 @@ class SubfolderMoveCase(unittest.TestCase):
         ])
         port._command_groups = Mock(return_value=[])
         old = _handle("INBOX", "1", "guid")
-        self.assertEqual(port.move(old, "Archive/Nested", 10), {"status": "moved"})
+        self.assertEqual(port.move(old, "Projects/Nested", "Archive/Nested", 10), {"status": "moved"})
         port._command_groups.assert_called_once_with([
             'SELECT "Projects/Nested"',
             'UID SEARCH RETURN (SAVE) X-GUID "guid"',
             'UID MOVE $ "Archive/Nested"',
         ], 10, mutation=True)
-        self.assertEqual(port.move(old, "Archive/Nested", 10), {"status": "moved"})
+        self.assertEqual(port.move(old, "Projects/Nested", "Archive/Nested", 10), {"status": "moved"})
         self.assertEqual(port._command_groups.call_count, 1)
 
     def test_copied_identity_does_not_mutate(self):
@@ -37,14 +37,14 @@ class SubfolderMoveCase(unittest.TestCase):
         ]})
         port._command_groups = Mock()
         with self.assertRaises(PimcampError):
-            port.move(_handle("INBOX", "1", "guid"), "Archive", 10)
+            port.move(_handle("INBOX", "1", "guid"), "INBOX", "Archive", 10)
         port._command_groups.assert_not_called()
 
     def test_gmail_move_changes_only_source_and_destination_labels(self):
         from types import SimpleNamespace
         from pimcamp.himalaya import HimalayaOperationsAdapter
         adapter = HimalayaOperationsAdapter(SimpleNamespace(backend="gmail", inbox="INBOX"))
-        adapter._native_message_id = Mock(return_value="native-id")
+        adapter._native_message_labels = Mock(return_value={"Label_source", "UNREAD", "Label_other"})
         # Stop at the lower process boundary; this is not a made-up CLI response.
         adapter._run_json = Mock(side_effect=PimcampError("outcome_unknown", "not executed"))
         with self.assertRaises(PimcampError):
@@ -64,23 +64,39 @@ class SubfolderMoveCase(unittest.TestCase):
         self.assertEqual(adapter._folder({"folder": "Label_8"}, 10), "Label_8")
         adapter._list_folders.assert_called_once()
 
-    def test_gmail_move_resolves_the_default_name_in_an_existing_source_reference(self):
+    def test_dovecot_wrong_source_does_not_mutate(self):
+        port = DovecotIdentity(Mock(side_effect=AssertionError("No real mail")))
+        port.resolve = Mock(return_value={"matches": [
+            {"adapter_id": _handle("Elsewhere", "99", "guid")}]})
+        port._command_groups = Mock()
+        with self.assertRaises(PimcampError) as caught:
+            port.move(_handle("INBOX", "1", "guid"), "INBOX", "Archive", 10)
+        self.assertEqual(caught.exception.code, "conflict")
+        port._command_groups.assert_not_called()
+
+    def test_gmail_retry_and_missing_source_never_modify(self):
         from types import SimpleNamespace
         from pimcamp.himalaya import HimalayaOperationsAdapter
+        adapter = HimalayaOperationsAdapter(SimpleNamespace(backend="gmail", inbox="INBOX"))
+        adapter._native_message_labels = Mock(return_value={"Label_destination", "UNREAD"})
+        adapter._run_json = Mock(side_effect=AssertionError("No lower mutation"))
+        payload = {"adapter_id": "native-id", "source_folder": "Label_source",
+                   "destination_folder": "Label_destination"}
+        self.assertEqual(adapter.call("move", payload, 10, mutation=True), {"status": "moved"})
+        adapter._native_message_labels.return_value = {"UNREAD", "Label_elsewhere"}
+        with self.assertRaises(PimcampError) as caught:
+            adapter.call("move", payload, 10, mutation=True)
+        self.assertEqual(caught.exception.code, "conflict")
+        adapter._run_json.assert_not_called()
 
-        adapter = HimalayaOperationsAdapter(SimpleNamespace(backend="gmail", inbox="Projects/Current"))
-        adapter._list_folders = Mock(return_value={"folders": [
-            {"folder": "Label_7", "name": "Projects/Current"},
-        ]})
-        adapter._native_message_id = Mock(return_value="native-id")
+    def test_explicit_gmail_source_is_not_reinterpreted_as_default_name(self):
+        from types import SimpleNamespace
+        from pimcamp.himalaya import HimalayaOperationsAdapter
+        adapter = HimalayaOperationsAdapter(SimpleNamespace(backend="gmail", inbox="Label_source"))
+        adapter._native_message_labels = Mock(return_value={"Label_source"})
+        adapter._list_folders = Mock(side_effect=AssertionError("Explicit selector must stay opaque"))
         adapter._run_json = Mock(side_effect=PimcampError("outcome_unknown", "not executed"))
         with self.assertRaises(PimcampError):
-            adapter.call("move", {
-                "adapter_id": "native-id",
-                "source_folder": "Projects/Current",
-                "destination_folder": "Label_8",
-            }, 10, mutation=True)
-        adapter._run_json.assert_called_once_with(
-            ["gmail", "messages", "modify", "native-id", "--add-label", "Label_8",
-             "--remove-label", "Label_7"], None, 10, mutation=True,
-        )
+            adapter.call("move", {"adapter_id": "native-id", "source_folder": "Label_source",
+                                 "destination_folder": "Label_destination"}, 10, mutation=True)
+        self.assertEqual(adapter._run_json.call_args.args[0][-1], "Label_source")

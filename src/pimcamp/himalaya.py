@@ -118,15 +118,16 @@ class HimalayaOperationsAdapter:
         destination = payload["destination_folder"]
         if self.config.backend == "dovecot":
             return DovecotIdentity(self._run_json).move(
-                payload["adapter_id"], destination, deadline)
+                payload["adapter_id"], payload["source_folder"], destination, deadline)
         if self.config.backend != "gmail":
             raise PimcampError("unsupported", "Moving requires a configured backend.")
-        source = payload.get("source_folder")
-        if source is None or source == self.config.inbox:
-            # Source references issued before folder selection stored the
-            # configured default, which can be a display name.
-            source = self._folder({}, deadline)
-        identifier = self._native_message_id(payload["adapter_id"], deadline)
+        source = payload["source_folder"]
+        identifier = payload["adapter_id"]
+        labels = self._native_message_labels(identifier, deadline)
+        if source not in labels:
+            if destination in labels:
+                return {"status": "moved"}
+            raise PimcampError("conflict", "The message is no longer in the selected source folder.")
         if source == destination:
             return {"status": "moved"}
         output = self._run_json(
@@ -171,6 +172,19 @@ class HimalayaOperationsAdapter:
         if not isinstance(output, dict) or not isinstance(output.get("id"), str) or not output["id"]:
             raise unavailable("Himalaya returned invalid native message metadata.")
         return output["id"]
+
+    def _native_message_labels(self, key: str, deadline: float) -> set[str]:
+        # ca88bee src/gmail/messages/get.rs serializes label_ids as label-ids
+        # (kebab-case), rather than the Gmail REST resource's labelIds.
+        output = self._run_json(
+            ["gmail", "messages", "get", key, "--format", "metadata"], None, deadline
+        )
+        if not isinstance(output, dict) or output.get("id") != key:
+            raise PimcampError("conflict", "The native message identity did not match.")
+        labels = output.get("label-ids")
+        if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
+            raise unavailable("Himalaya returned invalid native message labels.")
+        return set(labels)
 
     def _list(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
         page = _page(payload.get("cursor"))
