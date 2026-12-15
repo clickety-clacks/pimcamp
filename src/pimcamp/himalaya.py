@@ -44,16 +44,21 @@ class HimalayaOperationsAdapter:
         *,
         mutation: bool = False,
     ) -> Any:
+        if operation == "list_folders":
+            return self._list_folders(deadline)
+        if operation == "move":
+            return self._move(payload, deadline)
         if operation == "list":
             if payload.get("include_identity_evidence") and self.config.backend == "dovecot":
                 return self._dovecot_list(payload, deadline)
             result = self._list(payload, deadline)
+            observed_folder = result.pop("_folder", payload.get("folder", self.config.inbox))
             if payload.get("include_identity_evidence") and self.config.backend == "gmail":
                 result = {**result, "messages": [
                     {**item, "identity_evidence": {
                         "namespace": "gmail-message-v1", "key": item["adapter_id"],
                         "continuity": "native", "backend": "gmail",
-                        "folder": self.config.inbox, "generation": None,
+                        "folder": observed_folder, "generation": None,
                     }} for item in result["messages"]
                 ]}
             return result
@@ -78,9 +83,61 @@ class HimalayaOperationsAdapter:
             return self._move_to_junk(payload, deadline)
         raise PimcampError("unsupported", "The Himalaya operation is unsupported.")
 
+    def _list_folders(self, deadline: float) -> dict[str, Any]:
+        if self.config.backend == "dovecot":
+            return {"folders": [{"folder": name, "name": name}
+                                for name in DovecotIdentity(self._run_json).folders(deadline)]}
+        if self.config.backend != "gmail":
+            raise PimcampError("unsupported", "Folder selection requires a configured backend.")
+        output = self._run_json(["gmail", "labels", "list"], None, deadline)
+        if not isinstance(output, dict) or not isinstance(output.get("labels"), list):
+            raise unavailable("Himalaya returned invalid Gmail labels.")
+        folders = []
+        for label in output["labels"]:
+            if (not isinstance(label, dict) or not isinstance(label.get("id"), str)
+                    or not isinstance(label.get("name"), str)):
+                raise unavailable("Himalaya returned invalid Gmail label metadata.")
+            folders.append({"folder": label["id"], "name": label["name"]})
+        return {"folders": folders}
+
+    def _folder(self, payload: dict[str, Any], deadline: float) -> str:
+        if "folder" in payload:
+            return payload["folder"]
+        if self.config.backend != "gmail":
+            return self.config.inbox
+        # The configured default historically accepts a mailbox name; explicit
+        # selectors are native IDs returned by labels.list, including nested names.
+        folders = self._list_folders(deadline)["folders"]
+        for field in ("folder", "name"):
+            for item in folders:
+                if item[field] == self.config.inbox:
+                    return item["folder"]
+        raise unavailable("The configured Gmail mailbox could not be resolved.")
+
+    def _move(self, payload: dict[str, Any], deadline: float) -> dict[str, str]:
+        destination = payload["destination_folder"]
+        if self.config.backend == "dovecot":
+            return DovecotIdentity(self._run_json).move(
+                payload["adapter_id"], destination, deadline)
+        source = payload.get("source_folder")
+        if source is None:
+            source = self._folder({}, deadline)
+        if self.config.backend != "gmail":
+            raise PimcampError("unsupported", "Moving requires a configured backend.")
+        identifier = self._native_message_id(payload["adapter_id"], deadline)
+        if source == destination:
+            return {"status": "moved"}
+        output = self._run_json(
+            ["gmail", "messages", "modify", identifier,
+             "--add-label", destination, "--remove-label", source],
+            None, deadline, mutation=True)
+        if output != {"message": f"Gmail message `{identifier}` successfully modified"}:
+            raise PimcampError("outcome_unknown", "The Gmail move outcome is unknown.")
+        return {"status": "moved"}
+
     def _dovecot_list(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
         records, more = DovecotIdentity(self._run_json).list_page(
-            self.config.inbox, _page(payload.get("cursor")), payload["limit"], deadline
+            payload.get("folder", self.config.inbox), _page(payload.get("cursor")), payload["limit"], deadline
         )
         messages = [{**record, "received_at": _iso_time(record["received_at"])} for record in records]
         return {"messages": messages, "next_cursor":
@@ -115,12 +172,13 @@ class HimalayaOperationsAdapter:
 
     def _list(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
         page = _page(payload.get("cursor"))
+        folder = self._folder(payload, deadline)
         output = self._run_json(
             [
                 "envelope",
                 "list",
                 "--mailbox",
-                self.config.inbox,
+                folder,
                 "--page",
                 str(page),
                 "--page-size",
@@ -136,7 +194,7 @@ class HimalayaOperationsAdapter:
             raise unavailable("Himalaya returned an unknown envelope-list shape.")
         messages = [_summary(item) for item in envelopes]
         next_cursor = f"page:{page + 1}" if len(messages) == payload["limit"] else None
-        return {"messages": messages, "next_cursor": next_cursor}
+        return {"messages": messages, "next_cursor": next_cursor, "_folder": folder}
 
     def _read(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
         output = self._run_json(
