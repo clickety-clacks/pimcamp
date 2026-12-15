@@ -310,13 +310,13 @@ class MailV2Case(unittest.TestCase):
 
         denied = self.invoke(
             "move_account",
-            {"account_id": "account-b", "source_ref": source_ref, "destination_folder": destination_folder},
+            {"account_id": "account-b", "source_ref": source_ref, "source_folder": source_folder, "destination_folder": destination_folder},
         )
         self.assertIn("code", denied)
         self.assertEqual([], self.calls_for("move"))
         self.assertEqual(
             {"account_id": "account-a", "status": "moved"},
-            invoke("move_account", source_ref=source_ref, destination_folder=destination_folder),
+            invoke("move_account", source_ref=source_ref, source_folder=source_folder, destination_folder=destination_folder),
         )
         self.assertEqual(1, len(invoke("list_account", folder=source_folder, limit=10)["messages"]))
         arrived = invoke("list_account", folder=destination_folder, limit=10)["messages"]
@@ -326,6 +326,28 @@ class MailV2Case(unittest.TestCase):
         self.assertEqual(read, invoke("read_account", source_ref=source_ref))
         self.assertEqual("moved-source-id-1", self.calls_for("read")[-1]["adapter_id"])
 
+        # A retry is already complete, even though the listing reference predates it.
+        self.assertEqual(
+            {"account_id": "account-a", "status": "moved"},
+            invoke("move_account", source_ref=source_ref, source_folder=source_folder,
+                   destination_folder=destination_folder),
+        )
+        self.assertEqual(
+            {"account_id": "account-a", "status": "moved"},
+            invoke("move_account", source_ref=source_ref, source_folder=destination_folder,
+                   destination_folder="INBOX"),
+        )
+        self.assertEqual([], invoke("list_account", folder=destination_folder, limit=10)["messages"])
+        self.assertEqual(1, len(invoke("list_account", folder="INBOX", limit=10)["messages"]))
+        self.assertEqual(read, invoke("read_account", source_ref=source_ref))
+        self.assertEqual(locator, invoke("issue_link", source_ref=source_ref)["locator"])
+        conflict = self.invoke("move_account", {
+            "account_id": "account-a", "source_ref": source_ref,
+            "source_folder": source_folder, "destination_folder": destination_folder,
+        })
+        self.assertEqual("conflict", conflict["code"])
+        self.assertEqual(destination_folder, self.calls_for("move")[-2]["source_folder"])
+
         app = self.app()
         cookie, _ = self.establish_session(app)
         response = app.handle(
@@ -333,7 +355,7 @@ class MailV2Case(unittest.TestCase):
         )
         self.assertEqual(200, response.status)
         self.assertEqual(first["subject"], json.loads(response.body)["source"]["subject"])
-        self.assertEqual("moved-source-id-1", self.calls_for("read")[-1]["adapter_id"])
+        self.assertEqual("moved-moved-source-id-1", self.calls_for("read")[-1]["adapter_id"])
 
     def test_cannot_link_is_url_free_without_stable_identity_or_origin(self) -> None:
         self.write_adapter_state([message("lower-id-1", key=None)])

@@ -24,7 +24,7 @@ _V2_OPERATIONS = {
     "list_account": ({"account_id", "limit"}, {"cursor", "folder"}),
     "list_folders": ({"account_id"}, set()),
     "read_account": ({"account_id", "source_ref"}, set()),
-    "move_account": ({"account_id", "source_ref", "destination_folder"}, set()),
+    "move_account": ({"account_id", "source_ref", "source_folder", "destination_folder"}, set()),
     "issue_link": ({"account_id", "source_ref"}, set()),
 }
 
@@ -154,7 +154,7 @@ def validate_v2_input(operation: str, value: dict[str, Any]) -> dict[str, Any]:
         return result
     if operation == "move_account":
         return {key: _nonempty_string(value[key]) for key in
-                ("account_id", "source_ref", "destination_folder")}
+                ("account_id", "source_ref", "source_folder", "destination_folder")}
     if operation in {"issue_link", "read_account"}:
         return {
             "account_id": _nonempty_string(value["account_id"]),
