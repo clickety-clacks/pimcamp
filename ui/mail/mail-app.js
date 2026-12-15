@@ -18,6 +18,8 @@
     locator: currentLocator(),
     principalId: "",
     sourceSubject: "",
+    forwardBody: "",
+    kind: window.history?.state?.composeKind === "forward" ? "forward" : "reply",
     accountId: "",
     authorizedAccounts: new Map(),
     draft: null,
@@ -202,7 +204,7 @@
         else if (error?.status === 403 && error?.code === "permission_denied") {
           await requireRenewal({
             title: "Mail session needs attention",
-            message: "Pimcamp could not use this tab's mail session. Continue to recheck session and account access before reopening this message. Your saved reply and send operation remain in this browser."
+            message: `Pimcamp could not use this tab's mail session. Continue to recheck session and account access before reopening this message. Your saved ${state.kind} and send operation remain in this browser.`
           });
         }
         else showComposerMessage(publicError(error), "error");
@@ -220,13 +222,13 @@
   }
 
   function publicError(error) {
-    if (error?.code === "not_found" || error?.code === "message_missing") return "This message is no longer available. Your saved reply remains in this browser.";
-    if (error?.code === "ambiguous_identity" || error?.code === "ambiguous") return "Pimcamp could not confirm which message this link refers to. No reply is available.";
+    if (error?.code === "not_found" || error?.code === "message_missing") return `This message is no longer available. Your saved ${state.kind} remains in this browser.`;
+    if (error?.code === "ambiguous_identity" || error?.code === "ambiguous") return `Pimcamp could not confirm which message this link refers to. No ${state.kind} is available.`;
     if (error?.code === "permission_denied" || error?.code === "account_unavailable") return "This mail account is not available to the current session.";
     if (error?.code === "draft_storage_unavailable") return "Draft recovery is unavailable in this browser. Keep this page open; sending stays disabled until the reviewed draft is saved.";
     if (error?.code === "outcome_unknown") return "The send response was lost. Pimcamp will check the saved operation; do not send again while its outcome is unknown.";
     if (error?.code === "status_unavailable") return "Pimcamp could not check the send status. The outcome is unknown, so do not retry.";
-    return "Pimcamp could not complete this step. Your reply is preserved when browser storage is available.";
+    return `Pimcamp could not complete this step. Your ${state.kind} is preserved when browser storage is available.`;
   }
 
   function setGate(title, message, mode = "loading") {
@@ -319,6 +321,16 @@
     byId("source-subject").textContent = state.sourceSubject.trim() || "(No subject)";
     const body = textTools.sourceText(payload);
     byId("source-body").textContent = body || "No readable message text is available.";
+    const addresses = values => (Array.isArray(values) ? values : [values]).map(formatAddress).filter(Boolean).join(", ");
+    state.forwardBody = [
+      "", "", "---------- Forwarded message ----------",
+      `From: ${addresses(source.from)}`,
+      `Date: ${byId("source-date").textContent}`,
+      `Subject: ${state.sourceSubject}`,
+      `To: ${addresses(source.to)}`,
+      ...(cc.length ? [`Cc: ${addresses(cc)}`] : []),
+      "", body
+    ].join("\n");
   }
 
   function choicesFrom(values) {
@@ -365,9 +377,9 @@
     if (draft.from && !selected) {
       byId("from-help").textContent = "The saved From identity is no longer available. Choose a current verified identity; your text is preserved.";
     } else if (state.fromChoices.length > 1 && !selected) {
-      byId("from-help").textContent = "Choose which verified identity should send this reply.";
+      byId("from-help").textContent = `Choose which verified identity should send this ${state.kind}.`;
     } else if (!state.fromChoices.length) {
-      byId("from-help").textContent = "No verified From identity is available. The reply is saved, but cannot be sent.";
+      byId("from-help").textContent = `No verified From identity is available. The ${state.kind} is saved, but cannot be sent.`;
     } else {
       byId("from-help").textContent = "";
     }
@@ -445,6 +457,8 @@
   }
 
   function updateFormAvailability() {
+    const blocked = sessionExpired() || state.busy || state.submitting || state.reconciling || state.discarding;
+    for (const id of ["open-reply", "open-forward"]) byId(id).disabled = blocked || view.hidden;
     const editable = !sessionExpired() && !state.busy && !state.submitting && !state.reconciling && !state.discarding && mailState.canEditDraft({
       status: state.draft?.operation_status,
       operationId: state.draft?.operation_id,
@@ -458,7 +472,8 @@
     discard.hidden = !state.draft || state.draft.discarded === true || state.draft.operation_status === "sent";
     discard.disabled = !state.draft || sessionExpired() || state.busy || state.submitting || state.reconciling || state.discarding;
     const newReply = byId("new-reply");
-    if (newReply) newReply.disabled = sessionExpired() || state.submitting || state.busy;
+    newReply.hidden = !canStartNew();
+    newReply.disabled = blocked || !state.storageReady;
     const logout = byId("logout-session");
     if (logout) logout.disabled = sessionExpired() || state.busy || state.submitting || state.reconciling;
   }
@@ -472,7 +487,7 @@
       return;
     }
     if (state.draft.discarded === true) {
-      button.textContent = "Reply text discarded";
+      button.textContent = "Draft text discarded";
       button.disabled = true;
       updateFormAvailability();
       return;
@@ -487,14 +502,15 @@
     });
     const retry = state.draft.operation_attempted === true && state.draft.operation_status === "not_submitted" &&
       state.draft.retry_eligible === true && !prepareCorrection;
-    button.textContent = prepareCorrection ? "Prepare corrected reply" : retry ? "Retry send" : "Send reply";
-    const recipientCount = reviewedReply.to.length + reviewedReply.cc.length + reviewedReply.bcc.length;
+    button.textContent = prepareCorrection ? `Prepare corrected ${state.kind}` : retry ? "Retry send" : `Send ${state.kind}`;
+    const recipientCount = reviewedReply.to.length +
+      (state.kind === "reply" ? reviewedReply.cc.length + reviewedReply.bcc.length : 0);
     const valid = prepareCorrection
       ? Boolean(recipientCount && reviewedReply.subject.trim())
       : Boolean(reviewedReply.from && recipientCount && reviewedReply.subject.trim());
     button.disabled = statusBlocksSubmit() || !valid;
     byId("send-hint").textContent = prepareCorrection
-      ? "Preparing a corrected reply will not send it. Review the new operation before activating Send reply."
+      ? `Preparing a corrected ${state.kind} will not send it. Review the new operation before activating Send ${state.kind}.`
       : "";
     updateFormAvailability();
   }
@@ -568,7 +584,7 @@
       }
     } else if (state.draft.discarded === true) {
       if (normalized === "not_submitted" && state.draft.retry_eligible) {
-        showComposerMessage("Reply text was discarded. This operation did not submit; no reply text remains to retry.");
+        showComposerMessage(`Reply text was discarded. This operation did not submit; no ${state.kind} text remains to retry.`);
         showDraftState("Reply text discarded; not submitted", "saved");
       } else if (normalized === "not_submitted") {
         showComposerMessage("Reply text was discarded. Pimcamp did not confirm retry eligibility; keep the operation and do not retry.", "error");
@@ -577,7 +593,7 @@
         showComposerMessage("Reply text was discarded. The operation is unresolved; discarding cannot cancel a send. Keep checking status and do not retry.");
         showDraftState("Reply text discarded; status unresolved");
       } else {
-        showComposerMessage("Reply text was discarded. Pimcamp cannot confirm whether the reply was submitted; discarding cannot cancel a send.", "error");
+        showComposerMessage(`Reply text was discarded. Pimcamp cannot confirm whether the ${state.kind} was submitted; discarding cannot cancel a send.`, "error");
         showDraftState("Reply text discarded; outcome unknown", "error");
       }
     } else if (normalized === "not_submitted" && state.draft.retry_eligible && state.draft.operation_attempted) {
@@ -589,10 +605,10 @@
         operationPayload: state.draft.operation_payload,
         reviewedPayload: currentReviewedReply()
       })) {
-        showComposerMessage("Pimcamp confirmed this operation did not submit. Correct the reply, prepare a new operation, then review and explicitly send it.");
-        showDraftState("Draft saved; corrected reply needs a new operation", "saved");
+        showComposerMessage(`Pimcamp confirmed this operation did not submit. Correct the ${state.kind}, prepare a new operation, then review and explicitly send it.`);
+        showDraftState(`Draft saved; corrected ${state.kind} needs a new operation`, "saved");
       } else {
-        showComposerMessage("Pimcamp confirmed this operation did not submit. Review the reply and explicitly retry if you still want to send it.");
+        showComposerMessage(`Pimcamp confirmed this operation did not submit. Review the ${state.kind} and explicitly retry if you still want to send it.`);
         showDraftState("Draft saved; safe retry is available", "saved");
       }
     } else if (normalized === "not_submitted" && state.draft.retry_eligible) {
@@ -609,7 +625,7 @@
       showComposerMessage("No receipt is visible yet. The request may still arrive; do not retry.");
       showDraftState("Send outcome not established");
     } else if (normalized === "unknown") {
-      showComposerMessage("The reply may have been submitted, but Pimcamp cannot confirm it. Keep this operation and do not retry.", "error");
+      showComposerMessage(`The ${state.kind} may have been submitted, but Pimcamp cannot confirm it. Keep this operation and do not retry.`, "error");
       showDraftState("Send outcome unknown", "error");
     }
     if (normalized === "sent") {
@@ -655,14 +671,21 @@
     }
   }
 
-  async function prepareAndRestore() {
+  function canStartNew() {
+    return state.draft?.operation_status === "sent" ||
+      (state.draft?.discarded === true && state.draft.retry_eligible) ||
+      (!state.draft && form.hidden);
+  }
+
+  async function prepareAndRestore({ fresh = false } = {}) {
     let stored = null;
-    const memoryDraft = state.draft && state.draft.principal_id === state.principalId &&
-      state.draft.account_id === state.accountId && state.draft.locator === state.locator
+    const memoryDraft = !fresh && state.draft && state.draft.principal_id === state.principalId &&
+      state.draft.account_id === state.accountId && state.draft.locator === state.locator &&
+      (state.draft.kind || "reply") === state.kind
       ? snapshotDraft()
       : null;
     try {
-      stored = await draftStore.get(state.principalId, state.accountId, state.locator);
+      if (!fresh) stored = await draftStore.get(state.principalId, state.accountId, state.locator, state.kind);
       state.storageReady = true;
     } catch (_) {
       state.storageReady = false;
@@ -706,10 +729,11 @@
       state.fromChoices = choicesFrom(stored.from_choices);
     } else {
       try {
-        prepared = await client.prepareReply(state.locator, stored?.body_text || "");
+        const body = stored?.body_text ?? (state.kind === "forward" ? state.forwardBody : "");
+        prepared = await client.prepareReply(state.locator, body, state.kind);
         if (prepared.account_id !== state.accountId || prepared.locator !== state.locator) {
           prepared = null;
-          throw new Error("The reply account did not match the source account.");
+          throw new Error(`The ${state.kind} account did not match the source account.`);
         }
         state.prepared = true;
       } catch (error) {
@@ -717,8 +741,12 @@
           await requireRenewal();
           return;
         }
+        if (fresh) {
+          showComposerMessage(publicError(error), "error");
+          return;
+        }
         state.prepared = false;
-        showNotice(publicError(error), "error");
+        showComposerMessage(publicError(error), "error");
       }
     }
 
@@ -733,6 +761,7 @@
       account_id: state.accountId,
       locator: state.locator,
       draft_id: stored?.draft_id || uuid(),
+      kind: state.kind,
       from_choices: state.fromChoices,
       from: chosenFrom || (stored?.require_from_choice === true ? null : stored?.from || null),
       to: Array.isArray(stored?.to) ? stored.to : (reply.to || []),
@@ -750,16 +779,18 @@
       operation_attempted: Boolean(stored?.operation_attempted),
       discarded: false
     };
-    if (!draft.subject && state.sourceSubject) {
+    if (state.kind === "reply" && !draft.subject && state.sourceSubject) {
       draft.subject = /^re:/i.test(state.sourceSubject) ? state.sourceSubject : `Re: ${state.sourceSubject}`;
     }
     state.draft = draft;
+    form.hidden = false;
     applyDraftToForm(draft);
     byId("composer-card").hidden = false;
 
-    if (state.prepared && state.storageReady) await queueSave();
+    if (state.prepared && state.storageReady && draft.operation_status !== "sent") await queueSave();
     else if (!state.storageReady) showDraftState("Draft recovery unavailable; keep this page open", "error");
-    if (state.draft.operation_id) await querySendStatus();
+    if (draft.operation_status === "sent") await handleOperationStatus("sent");
+    else if (draft.operation_id) await querySendStatus();
   }
 
   async function loadMessage({ recordForegroundActivity = false } = {}) {
@@ -791,7 +822,7 @@
       view.hidden = false;
       displayScreen();
       await prepareAndRestore();
-      byId("open-reply").disabled = view.hidden;
+      updateFormAvailability();
     } catch (error) {
       if (isSessionError(error)) {
         await requireRenewal();
@@ -827,7 +858,7 @@
 
   async function requireRenewal({
     title = "Mail session expired",
-    message = "Your reply and send-operation identity are preserved in this browser. Continue your mail session to reopen the message and check any send operation."
+    message = `Your ${state.kind} and send-operation identity are preserved in this browser. Continue your mail session to reopen the message and check any send operation.`
   } = {}) {
     if (state.renewalPromise) return state.renewalPromise;
     state.renewalPromise = (async () => {
@@ -839,7 +870,7 @@
       setGate(title, message, "reauth");
       const saved = await save;
       if (!saved && state.draft) {
-        setGate(title, "Browser storage could not confirm recovery. The reply remains only in this tab's memory; keep this tab open and continue your mail session to reopen it.", "reauth");
+        setGate(title, `Browser storage could not confirm recovery. The ${state.kind} remains only in this tab's memory; keep this tab open and continue your mail session to reopen it.`, "reauth");
       }
     })();
     try { await state.renewalPromise; }
@@ -850,6 +881,7 @@
     view.hidden = true;
     for (const id of ["sender-name", "sender-mark", "editor-context"]) byId(id).textContent = "";
     byId("open-reply").disabled = true;
+    byId("open-forward").disabled = true;
     byId("message-details").open = false;
     byId("source-from").replaceChildren();
     byId("source-to").replaceChildren();
@@ -870,6 +902,7 @@
     byId("draft-state").textContent = "";
     state.formBound = false;
     state.sourceSubject = "";
+    state.forwardBody = "";
     state.accountId = "";
     if (clearAuthorization) state.authorizedAccounts = new Map();
     state.prepared = false;
@@ -948,7 +981,7 @@
     updateSendButton();
     try {
       if (state.draft && state.formBound && !(await queueSave())) {
-        showComposerMessage("Save the reply in this browser before ending the mail session.", "error");
+        showComposerMessage(`Save the ${state.kind} in this browser before ending the mail session.`, "error");
         return;
       }
       if (!(await ensureSessionActivity())) {
@@ -970,7 +1003,7 @@
       state.principalId = "";
       state.logoutPending = false;
       hidePrivateContent({ clearAuthorization: true });
-      setGate("Mail session ended", "Your local reply and send-operation records are preserved in this browser. Continue mail session to reopen the message.", "reauth");
+      setGate("Mail session ended", `Your local ${state.kind} and send-operation records are preserved in this browser. Continue mail session to reopen the message.`, "reauth");
     } catch (error) {
       if (isSessionError(error)) {
         await requireRenewal();
@@ -1080,6 +1113,7 @@
           account_id: state.draft.account_id,
           locator: state.draft.locator,
           draft_id: state.draft.draft_id,
+          kind: state.draft.kind,
           operation_id: state.draft.operation_id,
           operation_status: state.draft.operation_status,
           operation_attempted: true,
@@ -1110,7 +1144,7 @@
         showDraftState("Reply text discarded; operation retained", "saved");
         if (state.draft.operation_id) await querySendStatus();
       } else {
-        await draftStore.delete(state.draft.principal_id, state.draft.account_id, state.draft.locator);
+        await draftStore.delete(state.draft.principal_id, state.draft.account_id, state.draft.locator, state.draft.kind);
         state.draft = null;
         state.fromChoices = [];
         state.prepared = false;
@@ -1127,7 +1161,7 @@
       }
     } catch (_) {
       state.storageReady = false;
-      showComposerMessage("Pimcamp could not remove this reply from browser storage. The text is still here and sending is disabled.", "error");
+      showComposerMessage(`Pimcamp could not remove this ${state.kind} from browser storage. The text is still here and sending is disabled.`, "error");
       showDraftState("Draft was not removed", "error");
     } finally {
       state.discarding = false;
@@ -1135,56 +1169,14 @@
     }
   }
 
-  async function startNewReply(event) {
-    event.preventDefault();
-    if (state.draft || state.submitting || state.busy || !state.storageReady) return;
+  async function startNewReply() {
+    if (!canStartNew() || byId("new-reply").disabled) return;
     state.submitting = true;
-    byId("new-reply").disabled = true;
-    showComposerMessage("Preparing a new reply. No email will be sent.");
+    updateSendButton();
     try {
-      if (!(await ensureSessionActivity())) return;
-      const prepared = await client.prepareReply(state.locator, "");
-      if (prepared.account_id !== state.accountId || prepared.locator !== state.locator) {
-        throw new Error("The reply account did not match the source account.");
-      }
-      const reply = prepared.reply;
-      state.fromChoices = choicesFrom(reply.from_choices);
-      state.prepared = true;
-      state.draft = {
-        principal_id: state.principalId,
-        account_id: state.accountId,
-        locator: state.locator,
-        draft_id: uuid(),
-        from_choices: state.fromChoices,
-        from: mailState.choosePreparedFrom(null, reply.selected_from, state.fromChoices),
-        to: Array.isArray(reply.to) ? reply.to : [],
-        cc: Array.isArray(reply.cc) ? reply.cc : [],
-        bcc: Array.isArray(reply.bcc) ? reply.bcc : [],
-        subject: typeof reply.subject === "string" ? reply.subject : "",
-        body_text: typeof reply.body_text === "string" ? reply.body_text : "",
-        operation_id: prepared.operation_id,
-        operation_payload: null,
-        require_from_choice: false,
-        operation_status: null,
-        retry_eligible: false,
-        operation_attempted: false,
-        discarded: false
-      };
-      if (!state.draft.subject && state.sourceSubject) {
-        state.draft.subject = /^re:/i.test(state.sourceSubject) ? state.sourceSubject : "Re: " + state.sourceSubject;
-      }
-      byId("new-reply").hidden = true;
-      byId("new-reply").disabled = false;
-      form.hidden = false;
-      composerCard.hidden = false;
-      applyDraftToForm(state.draft);
-      if (await queueSave()) await querySendStatus();
-    } catch (error) {
-      if (isSessionError(error)) await requireRenewal();
-      else showComposerMessage(publicError(error), "error");
+      if (await ensureSessionActivity()) await prepareAndRestore({ fresh: true });
     } finally {
       state.submitting = false;
-      byId("new-reply").disabled = false;
       updateSendButton();
     }
   }
@@ -1194,13 +1186,13 @@
     const previousFromWasUnverified = Boolean(previousDraftFrom) && !reviewedReply.from;
     state.submitting = true;
     updateSendButton();
-    showComposerMessage("Preparing a corrected reply. No email will be sent.");
+    showComposerMessage(`Preparing a corrected ${state.kind}. No email will be sent.`);
     try {
       if (!(await queueSave())) return;
       if (!(await ensureSessionActivity())) return;
-      const prepared = await client.prepareReply(state.locator, reviewedReply.body_text);
+      const prepared = await client.prepareReply(state.locator, reviewedReply.body_text, state.kind);
       if (prepared.account_id !== state.accountId || prepared.locator !== state.locator) {
-        throw new Error("The reply account did not match the source account.");
+        throw new Error(`The ${state.kind} account did not match the source account.`);
       }
       const reply = prepared.reply;
       state.fromChoices = choicesFrom(reply.from_choices);
@@ -1227,7 +1219,7 @@
       };
       state.prepared = true;
       applyDraftToForm(state.draft);
-      showComposerMessage("A new operation is prepared. Nothing was sent. Review the From and all reply fields before Send.");
+      showComposerMessage(`A new operation is prepared. Nothing was sent. Review the From and all ${state.kind} fields before Send.`);
       if (await queueSave()) await querySendStatus();
     } catch (error) {
       if (isSessionError(error)) await requireRenewal();
@@ -1258,8 +1250,9 @@
       await prepareCorrectedReply(reviewedReply);
       return;
     }
-    if (!reviewedReply.from || !recipients.length || !reviewedReply.subject.trim()) {
-      showComposerMessage("Choose a verified From identity and at least one recipient, then review the reply.", "error");
+    if (!reviewedReply.from || !recipients.length || !reviewedReply.subject.trim() ||
+        (state.kind === "forward" && !reviewedReply.to.length)) {
+      showComposerMessage(`Choose a verified From identity and at least one recipient, then review the ${state.kind}.`, "error");
       updateSendButton();
       return;
     }
@@ -1270,7 +1263,7 @@
     const previousOperationPayload = state.draft.operation_payload;
     state.submitting = true;
     updateSendButton();
-    showComposerMessage("Submitting the reviewed reply…");
+    showComposerMessage(`Submitting the reviewed ${state.kind}…`);
     try {
       if (!(await queueSave())) return;
       if (!(await ensureSessionActivity())) return;
@@ -1318,6 +1311,10 @@
 
   function displayScreen(moveFocus = false) {
     const editing = window.history?.state?.replyLocator === state.locator;
+    const title = state.kind === "forward" ? "Forward" : "Reply";
+    byId("composer-heading").textContent = title;
+    byId("review-heading").textContent = `Review ${state.kind}`;
+    byId("new-reply").textContent = `Start a new ${state.kind}`;
     byId("reader").hidden = editing;
     byId("editor").hidden = !editing;
     if (moveFocus && !view.hidden) {
@@ -1325,12 +1322,46 @@
     }
   }
 
-  byId("open-reply").addEventListener("click", () => {
-    window.history.pushState({replyLocator: state.locator}, "");
+  async function selectComposer(kind) {
+    if (state.kind === kind) return true;
+    if (state.busy || state.submitting || state.reconciling || state.discarding) return false;
+    state.busy = true;
+    updateSendButton();
+    try {
+      if (state.draft && state.formBound && !(await queueSave())) {
+        showNotice(publicError({ code: "draft_storage_unavailable" }), "error");
+        return false;
+      }
+      state.kind = kind;
+      state.draft = null;
+      clearReplyFields();
+      showComposerMessage("");
+      await prepareAndRestore();
+      return !view.hidden;
+    } finally {
+      state.busy = false;
+      updateSendButton();
+    }
+  }
+
+  async function openComposer(kind) {
+    if (!(await selectComposer(kind))) return;
+    window.history.pushState({ replyLocator: state.locator, composeKind: kind }, "");
+    displayScreen(true);
+    if (canStartNew()) await startNewReply();
+  }
+
+  byId("open-reply").addEventListener("click", () => openComposer("reply"));
+  byId("open-forward").addEventListener("click", () => openComposer("forward"));
+  byId("back-message").addEventListener("click", () => window.history.back());
+  window.addEventListener("popstate", async () => {
+    const screen = window.history.state;
+    if (screen?.replyLocator === state.locator &&
+        !(await selectComposer(screen.composeKind === "forward" ? "forward" : "reply"))) {
+      if (!view.hidden) window.history.replaceState(null, "");
+    }
     displayScreen(true);
   });
-  byId("back-message").addEventListener("click", () => window.history.back());
-  window.addEventListener("popstate", () => displayScreen(true));
   form.addEventListener("input", () => { queueSave(); scheduleEditingActivity(); });
   form.addEventListener("change", () => { queueSave(); scheduleEditingActivity(); });
   form.addEventListener("submit", event => event.preventDefault());

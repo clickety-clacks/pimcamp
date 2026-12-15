@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow">
-  <meta name="description" content="Private Pimcamp message viewer and reply composer.">
+  <meta name="description" content="Private Pimcamp message viewer and composer.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'">
   <title>Private mail · Pimcamp</title>
   <link rel="stylesheet" href="/mail/assets/mail.css">
@@ -38,13 +38,14 @@
       </div>
     </section>
 
-    <section id="mail-view" hidden aria-label="Message and reply">
+    <section id="mail-view" hidden aria-label="Private message">
       <div class="session-bar"><button id="logout-session" type="button">End session</button></div>
       <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
       <article id="reader" aria-labelledby="source-subject">
         <h1 id="source-subject"></h1>
         <div class="sender"><span id="sender-mark" aria-hidden="true"></span><strong id="sender-name"></strong>
           <button id="open-reply" disabled class="button button--primary" type="button"><span aria-hidden="true">↩</span> Reply</button>
+          <button id="open-forward" disabled class="button button--secondary" type="button">Forward</button>
         </div>
         <details id="message-details">
           <summary>Message details</summary>
@@ -117,7 +118,7 @@
               <p id="body-help" class="field-help">Plain text</p>
             </div>
 
-            <details class="review-box"><summary>Review reply</summary>
+            <details class="review-box"><summary id="review-heading">Review reply</summary>
               <dl class="review-meta">
                 <div><dt>From</dt><dd id="review-from"></dd></div>
                 <div><dt>To</dt><dd id="review-to"></dd></div>

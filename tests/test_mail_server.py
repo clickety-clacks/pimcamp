@@ -65,6 +65,76 @@ class MailServerCase(unittest.TestCase):
         self.assertEqual([], self.fixture.calls_for("send"))
         self.assertEqual("", log.getvalue())
 
+    def test_same_message_accepts_multiple_replies_and_forwards(self):
+        locator, _ = self.fixture.linked_locator()
+        fixture_state = json.loads(self.fixture.adapter_state.read_text())
+        fixture_state["capture_send"] = True
+        self.fixture.adapter_state.write_text(json.dumps(fixture_state))
+        headers = {"Origin": fixtures.ORIGIN, "X-Test-Principal": "human-operator"}
+        operation_ids = set()
+        with create_server(self.fixture.app(), 0) as server:
+            status, response_headers, body = self.request(
+                server, "POST", "/mail/api/session", headers, "{}"
+            )
+            self.assertEqual(200, status)
+            headers["Cookie"] = response_headers["Set-Cookie"].split(";", 1)[0]
+            headers["X-Pimcamp-Csrf"] = json.loads(body)["csrf_token"]
+            for index, route in enumerate(("replies", "forwards", "replies", "forwards")):
+                forward = route == "forwards"
+                text = f"Note {index}"
+                if forward:
+                    text += "\n\n---------- Forwarded message ----------\nHello"
+                status, _, body = self.request(
+                    server, "POST", f"/mail/api/v2/{route}/prepare", headers,
+                    json.dumps({"locator": locator, "body_text": text}),
+                )
+                self.assertEqual(200, status, body)
+                draft = json.loads(body)
+                operation_id = draft["operation_id"]
+                self.assertNotIn(operation_id, operation_ids)
+                operation_ids.add(operation_id)
+                reply = draft["reply"]
+                self.assertEqual("account-a", draft["account_id"])
+                self.assertEqual(text, reply["body_text"])
+                payload = {key: reply[key] for key in ("to", "cc", "bcc", "body_text", "subject")}
+                sender = reply["from_choices"][0]
+                payload.update(
+                    account_id=draft["account_id"], locator=locator,
+                    **{"from": {key: sender[key] for key in ("name", "address")}},
+                )
+                if forward:
+                    self.assertEqual([], reply["to"])
+                    self.assertTrue(reply["subject"].startswith("Fwd:"))
+                    for field in ("to", "cc", "bcc"):
+                        payload[field] = [{"name": None, "address": f"{field}@example.test"}]
+                    payload["subject"] = f"Forwarded update {index}"
+                else:
+                    self.assertEqual("reply-one@example.test", reply["to"][0]["address"])
+                submit = f"/mail/api/v2/replies/{operation_id}/submit"
+                status, _, body = self.request(server, "POST", submit, headers, json.dumps(payload))
+                self.assertEqual(200, status, body)
+                self.assertEqual("sent", json.loads(body)["status"])
+                # Recover a discarded response through the same read-only receipt.
+                receipt = f"/mail/api/v2/accounts/account-a/send-status/{operation_id}"
+                status, _, body = self.request(server, "GET", receipt, headers)
+                self.assertEqual(200, status, body)
+                self.assertEqual("sent", json.loads(body)["status"])
+                self.assertEqual(200, self.request(
+                    server, "POST", submit, headers, json.dumps(payload)
+                )[0])
+                sends = self.fixture.calls_for("send")
+                self.assertEqual(index + 1, len(sends))
+                sent = sends[-1]
+                self.assertEqual(payload["from"], sent["sender"])
+                for field in ("subject", "body_text", "to", "cc", "bcc"):
+                    self.assertEqual(payload[field], sent["composition"][field])
+                if forward:
+                    self.assertEqual("new", sent["composition"]["kind"])
+                    self.assertIsNone(sent["threading"])
+                else:
+                    self.assertEqual("reply", sent["composition"]["kind"])
+                    self.assertEqual("<source@example.test>", sent["threading"]["message_id"])
+
     def test_listener_does_not_supply_identity_or_account_grants(self):
         with create_server(self.fixture.app(authorized_accounts=[]), 0) as server:
             for headers in ({"Origin": fixtures.ORIGIN}, {

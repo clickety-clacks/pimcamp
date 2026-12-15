@@ -79,6 +79,8 @@ function memoryIndexedDB() {
 function mailAppFixture({
   storedDraft = null,
   statuses = [],
+  forwardDraft = null,
+  forwardPrepares = [],
   prepares = [],
   submissions = [],
   activities = [],
@@ -104,7 +106,8 @@ function mailAppFixture({
   const clearFixtureTimeout = id => timers.delete(id);
   class FixtureDate extends Date { static now() { return currentTime; } }
   let savedDraft = storedDraft ? structuredClone(storedDraft) : undefined;
-  const calls = { session: [], activity: [], logout: [], message: [], prepare: [], status: [], submit: [], puts: [], deletes: [] };
+  let savedForward = forwardDraft ? structuredClone(forwardDraft) : undefined;
+  const calls = { forwardPrepare: [], session: [], activity: [], logout: [], message: [], prepare: [], status: [], submit: [], puts: [], deletes: [] };
   const confirmPrompts = [];
   const activityQueue = [...activities];
   const sessionQueue = [...sessionResponses];
@@ -114,17 +117,22 @@ function mailAppFixture({
   if (sessionSnapshot) sessionStorageRecords.set("pimcamp-mail-session-v2", JSON.stringify(sessionSnapshot));
   let activeAbsoluteDeadline = sessionSnapshot?.absolute_deadline || "";
   const store = {
-    async get() { return savedDraft ? structuredClone(savedDraft) : undefined; },
+    async get(_principal, _account, _locator, kind) {
+      return structuredClone(kind === "forward" ? savedForward : savedDraft);
+    },
     async put(value) {
       if (failPut) throw new Error("fixture storage write failed");
-      savedDraft = mailDrafts.createDraftRecord(value);
-      calls.puts.push(structuredClone(savedDraft));
-      return structuredClone(savedDraft);
+      const record = mailDrafts.createDraftRecord(value);
+      if (value.kind === "forward") savedForward = record;
+      else savedDraft = record;
+      calls.puts.push(structuredClone(record));
+      return structuredClone(record);
     },
-    async delete(principalId, accountId, locator) {
+    async delete(principalId, accountId, locator, kind) {
       if (failDelete) throw new Error("fixture storage delete failed");
       calls.deletes.push([principalId, accountId, locator]);
-      savedDraft = undefined;
+      if (kind === "forward") savedForward = undefined;
+      else savedDraft = undefined;
     }
   };
   const client = {
@@ -180,7 +188,13 @@ function mailAppFixture({
         body_parts: [{ media_type: "text/plain", content_utf8: "Fixture source" }]
       };
     },
-    async prepareReply(locator, bodyText) {
+    async prepareReply(locator, bodyText, kind) {
+      if (kind === "forward") {
+        calls.forwardPrepare.push({ locator, bodyText });
+        const response = preparedMailReply(forwardPrepares.shift(), { bodyText });
+        Object.assign(response.reply, { to: [], subject: "Fwd: Fixture subject" });
+        return response;
+      }
       calls.prepare.push({ locator, bodyText });
       const response = prepares.shift();
       if (!response) throw new Error("no prepare fixture remains");
@@ -196,11 +210,13 @@ function mailAppFixture({
     },
     async submitReply(operationId, payload) {
       calls.submit.push({ operationId, payload: structuredClone(payload) });
-      return structuredClone(submissions.shift() || { status: "sent", operation_id: operationId });
+      const response = submissions.shift();
+      if (response instanceof Error) throw response;
+      return structuredClone(response || { status: "sent", operation_id: operationId });
     }
   };
   const elementIds = [
-    "copies", "reader", "editor", "editor-context", "sender-name", "sender-mark", "message-details", "open-reply", "back-message",
+    "copies", "reader", "editor", "editor-context", "sender-name", "sender-mark", "message-details", "open-reply", "open-forward", "back-message",
     "main", "gate", "gate-title", "gate-message", "gate-actions", "continue-session", "retry-open", "spinner", "logout-session",
     "mail-view", "draft-state", "notice", "source-heading", "account-badge", "source-from", "source-to",
     "source-cc-row", "source-cc", "source-reply-to-row", "source-reply-to", "source-date", "source-subject",
@@ -244,6 +260,7 @@ function mailAppFixture({
     append(child) { this.children.push(child); }
     add(child) { this.children.push(child); }
     querySelector() { return elements.get("spinner"); }
+    focus() {}
   }
   for (const id of elementIds) elements.set(id, new FakeElement(id));
   const form = elements.get("reply-form");
@@ -260,6 +277,12 @@ function mailAppFixture({
     }
   }
   const window = {
+    history: {
+      state: null,
+      pushState(value) { this.state = value; },
+      replaceState(value) { this.state = value; },
+      back() { this.state = null; return window.emit("popstate"); }
+    },
     location: { pathname: "/mail/m/locator-1" },
     performance: { getEntriesByType: () => [{ type: navigationType }] },
     sessionStorage: {
@@ -324,7 +347,7 @@ function mailAppFixture({
   }
   return {
     elements, calls, confirmPrompts, sessionStorageRecords,
-    get savedDraft() { return savedDraft; }, settle, advance,
+    get savedDraft() { return savedDraft; }, get savedForward() { return savedForward; }, settle, advance,
     setVisibility(value) { document.visibilityState = value; return document.emit("visibilitychange"); }
   };
 }
@@ -1448,4 +1471,80 @@ test("unsendable incoming metadata is inert display text and does not submit", a
   assert.match(lines[0].textContent, /<script>/);
   assert.equal(lines[0].children.length, 0);
   assert.equal(app.calls.submit.length, 0);
+});
+
+test("the same message supports repeated replies and forwards with fresh send attempts", async () => {
+  const app = mailAppFixture({
+    prepares: ["reply-one", "reply-two"].map(id => preparedMailReply(id, { bodyText: "" })),
+    forwardPrepares: ["forward-one", "forward-two"]
+  });
+  await app.settle();
+  const click = id => app.elements.get(id).emit("click");
+  const edit = async (id, value) => {
+    const field = app.elements.get(id);
+    field.value = value;
+    await field.emit("input");
+    await app.settle();
+  };
+
+  await click("open-reply");
+  await edit("reply-body", "First reply");
+  await click("send-reply");
+  assert.equal(app.elements.get("new-reply").hidden, false);
+  await click("new-reply");
+  await edit("reply-body", "Second reply");
+  await click("send-reply");
+  await click("back-message");
+  await click("open-forward");
+  assert.equal(app.elements.get("reply-to").value, "");
+  assert.match(app.elements.get("reply-body").value, /Forwarded message[\s\S]*Fixture source/);
+  for (const number of ["first", "second"]) {
+    await edit("reply-to", `${number}@example.test`);
+    await edit("reply-cc", "cc@example.test");
+    await edit("reply-bcc", "bcc@example.test");
+    await edit("reply-subject", `${number} subject`);
+    await edit("reply-body", `${number} note` + app.elements.get("reply-body").value);
+    await click("send-reply");
+    if (number === "first") await click("new-reply");
+  }
+  assert.deepEqual(app.calls.submit.map(call => call.operationId),
+    ["reply-one", "reply-two", "forward-one", "forward-two"]);
+  assert.match(app.calls.submit[3].payload.body_text, /^second note[\s\S]*Fixture source/);
+  assert.equal(app.calls.submit[3].payload.subject, "second subject");
+  assert.equal(app.calls.submit[3].payload.cc[0].address, "cc@example.test");
+  assert.equal(app.calls.submit[3].payload.bcc[0].address, "bcc@example.test");
+});
+
+test("a lost forward response recovers the same operation without resubmitting or losing the reply draft", async () => {
+  const app = mailAppFixture({
+    prepares: [preparedMailReply("saved-reply", { bodyText: "Unsent reply" })],
+    forwardPrepares: ["lost-forward", "next-forward"],
+    submissions: [new Error("response lost")],
+    statuses: [
+      { status: "not_submitted", retry_eligible: true },
+      { status: "not_submitted", retry_eligible: true },
+      { status: "pending", retry_eligible: false },
+      { status: "not_submitted", retry_eligible: true },
+      { status: "sent", retry_eligible: false }
+    ]
+  });
+  await app.settle();
+  const click = id => app.elements.get(id).emit("click");
+  await click("open-forward");
+  app.elements.get("reply-to").value = "forward@example.test";
+  await app.elements.get("reply-to").emit("input");
+  await app.settle();
+  await click("send-reply");
+  assert.equal(app.elements.get("send-reply").disabled, true);
+  assert.equal(app.elements.get("new-reply").hidden, true);
+  assert.equal(app.savedForward.operation_id, "lost-forward");
+  await click("back-message");
+  await click("open-reply");
+  assert.equal(app.elements.get("reply-body").value, "Unsent reply");
+  await click("back-message");
+  // Reopening reads the receipt for the old operation before preparing the next draft.
+  await click("open-forward");
+  assert.equal(app.calls.status.filter(check => check.operationId === "lost-forward").length, 3);
+  assert.equal(app.calls.submit.length, 1);
+  assert.equal(app.savedForward.operation_id, "next-forward");
 });

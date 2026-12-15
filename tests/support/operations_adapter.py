@@ -29,6 +29,9 @@ def main() -> int:
     if operation == "send":
         call["threading_present"] = request.get("threading") is not None
         call["sender"] = request.get("sender")
+        if state.get("capture_send"):
+            call["composition"] = request["composition"]
+            call["threading"] = request["threading"]
     if operation == "move":
         call.update(source_folder=request["source_folder"], destination_folder=request["destination_folder"])
     if operation == "read":

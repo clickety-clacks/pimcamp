@@ -99,11 +99,13 @@
     }
   }
 
-  function keyFor(principalId, accountId, locator) {
+  function keyFor(principalId, accountId, locator, kind = "reply") {
     if (![principalId, accountId, locator].every(value => typeof value === "string" && value.length > 0)) {
       throw new DraftStorageError("The private draft identity is incomplete.");
     }
-    return JSON.stringify([principalId, accountId, locator]);
+    const parts = [principalId, accountId, locator];
+    if (kind === "forward") parts.push(kind);
+    return JSON.stringify(parts);
   }
 
   function copyAddress(value) {
@@ -126,12 +128,14 @@
     };
   }
 
-  // Explicitly whitelist reviewed values and verified sender choices; source bodies and credentials stay out of storage.
+  // Store editable drafts, reviewed send fields and verified sender choices.
   function createDraftRecord(draft, now = Date.now()) {
-    const key = keyFor(draft.principal_id, draft.account_id, draft.locator);
+    const key = keyFor(draft.principal_id, draft.account_id, draft.locator, draft.kind);
+    const kind = draft.kind === "forward" ? { kind: "forward" } : {};
     if (draft.discarded === true) {
       return {
         key,
+        ...kind,
         principal_id: draft.principal_id,
         account_id: draft.account_id,
         locator: draft.locator,
@@ -145,6 +149,7 @@
     }
     return {
       key,
+      ...kind,
       principal_id: draft.principal_id,
       account_id: draft.account_id,
       locator: draft.locator,
@@ -216,16 +221,16 @@
     }
 
     return {
-      get(principalId, accountId, locator) {
-        const key = keyFor(principalId, accountId, locator);
+      get(principalId, accountId, locator, kind) {
+        const key = keyFor(principalId, accountId, locator, kind);
         return transact("readonly", store => store.get(key));
       },
       put(draft) {
         const record = createDraftRecord(draft, now());
         return transact("readwrite", store => store.put(record)).then(() => record);
       },
-      delete(principalId, accountId, locator) {
-        const key = keyFor(principalId, accountId, locator);
+      delete(principalId, accountId, locator, kind) {
+        const key = keyFor(principalId, accountId, locator, kind);
         return transact("readwrite", store => store.delete(key));
       }
     };
