@@ -16,8 +16,12 @@ Himalaya source pinned at ca88bee08ad2e92127b46dc6200d1e8201885156:
   `--max-results`, `--page-token` and src/gmail/messages/get.rs metadata,
   avoiding shared alias remapping even when an alias collides with a label ID.
   The source serializes `ids`, optional `next_page`, `headers`, and `label-ids`.
-  The adapter preserves page:N walking/full-page continuation and backend
-  envelope summary rules (first headers, Date, sender parsing, UNREAD).
+  Explicit listing passes the native next_page token directly through the
+  existing folder-scoped opaque cursor. The token alone signals continuation:
+  short pages can continue and full final pages end without another cursor.
+  Each continuation makes one list call, without replaying preceding pages.
+  The default path retains legacy page:N behavior. Backend envelope summary
+  rules remain first headers, Date, sender parsing, and UNREAD.
   Default evidence folder is an observation, not a move source.
 - src/gmail/backend.rs passes mailbox IDs to messages.list. Its get_message
   performs account-global message_get; the mailbox does not constrain reading.
@@ -70,3 +74,31 @@ label listing/moves and Dovecot SEARCHRES/X-GUID moves still need permitted
 credentialed captures, including reconnects, nested/non-ASCII mailbox names,
 and viewer reads after moves. No live mail, credentials or installed adapter
 configuration was accessed.
+
+
+## Native metadata fan-out and move preflight
+
+The pinned src/gmail/messages.rs command set offers Get for one message and
+batch commands only for mutation (BatchModify/BatchDelete); no metadata batch
+get is exposed. Every Get launches a process with independent credential/TLS
+setup. The pinned wizard/search.rs uses parallel independent discovery under
+one deadline, a lower-tool precedent for parallel network work, but provides
+no Gmail metadata worker setting or tested Gmail concurrency capacity.
+
+Explicit Gmail page metadata therefore uses four workers, retaining ID order
+and passing the same absolute operation deadline to every lower invocation.
+Four is an implementation scheduling bound, not a public page limit. Existing
+supported pages of up to 100 are preserved. The normalized offline timing
+check uses 100 metadata records, each with 250 ms synthetic process/helper/TLS
+overhead, and completes in about 6.3 seconds within a 10-second deadline
+(the serial overhead model alone would take 25 seconds). This model does not
+execute the lower tool or prove real Gmail/helper throughput, quota behavior,
+TLS costs or latency. Those remain live acceptance uncertainties.
+
+Folder moves use the existing known-not-submitted failure if the shared
+deadline expires before Popen, including after successful membership/identity
+preflight. The zero-launch check proves Popen was never called. Failures after
+launch retain outcome_unknown. Other operations retain their prior preflight
+classification. The native cursor check follows an actual AccountMailService
+and State cursor round trip over normalized metadata/ID ports and verifies
+that a token cannot be reused with a different folder.
