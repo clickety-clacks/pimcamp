@@ -129,8 +129,9 @@ class DovecotIdentity:
             raise PimcampError("conflict", "The resolved message identity changed.")
         return item["body"]
 
-    def move(self, handle: str, destination: str, deadline: float):
+    def move(self, handle: str, source: str, destination: str, deadline: float):
         folder, uid, guid = decode_handle(handle)
+        _quoted(source)
         _quoted(destination)
         # Re-resolve account-wide: a retried request may already be at its
         # destination, and the originally observed UID may have been reused.
@@ -143,6 +144,8 @@ class DovecotIdentity:
         folder, uid, current_guid = decode_handle(resolved[0]["adapter_id"])
         if folder == destination:
             return {"status": "moved"}
+        if folder != source:
+            raise PimcampError("conflict", "The message is no longer in the selected source folder.")
         # SEARCHRES binds MOVE to a native identity in the SAME fresh session.
         # Never send the observed UID to MOVE: UIDVALIDITY may have changed.
         # Failed SELECT/SEARCH leaves no saved results in this fresh connection.
