@@ -357,6 +357,59 @@ class MailV2Case(unittest.TestCase):
         self.assertEqual(first["subject"], json.loads(response.body)["source"]["subject"])
         self.assertEqual("moved-moved-source-id-1", self.calls_for("read")[-1]["adapter_id"])
 
+    def test_command_move_launch_failure_remains_not_submitted(self) -> None:
+        from pimcamp.adapters import CommandOperationsAdapter
+        from pimcamp.config import AdapterConfig
+        from pimcamp.errors import NotSubmittedError
+
+        adapter = CommandOperationsAdapter(AdapterConfig(
+            kind="command", command=(str(self.root / "absent-adapter"),), raw={},
+        ))
+        with self.assertRaises(NotSubmittedError) as caught:
+            adapter.call("move", {"adapter_id": "opaque", "source_folder": "INBOX",
+                                  "destination_folder": "Filed"},
+                         time.monotonic() + 2, mutation=True)
+        self.assertEqual("backend_unavailable", caught.exception.code)
+        self.assertTrue(caught.exception.retryable)
+
+    def test_command_move_malformed_output_is_unknown_but_normalized_errors_survive(self) -> None:
+        self.write_config(additional_grants=("move_account",))
+        self.write_adapter_state([message("source-id-1")])
+        listed = self.invoke("list_account", {"account_id": "account-a", "limit": 10})
+        source_ref = listed["result"]["messages"][0]["source_ref"]
+        request = {"account_id": "account-a", "source_ref": source_ref,
+                   "source_folder": "INBOX", "destination_folder": "Filed"}
+        malformed = [
+            "not JSON\n", "{}\n", "[]\n", '{"ok":{},"error":{"code":"conflict"}}\n',
+            '{"error":{}}\n', '{"error":{"code":"invented"}}\n',
+            '{"error":{"code":[]}}\n', '{"error":{"code":"conflict","extra":true}}\n',
+            '{"ok":{}}\n', '{"ok":{"status":"other"}}\n',
+        ]
+        for raw in malformed:
+            with self.subTest(raw=raw):
+                state = json.loads(self.adapter_state.read_text())
+                state["port_responses"] = {"move": raw}
+                self.adapter_state.write_text(json.dumps(state))
+                before = len(self.calls_for("move"))
+                result = self.invoke("move_account", request)
+                self.assertEqual("outcome_unknown", result["code"])
+                self.assertFalse(result["retryable"])
+                self.assertEqual(before + 1, len(self.calls_for("move")))
+        for code in ("conflict", "not_found", "unsupported", "invalid_request",
+                     "permission_denied", "backend_unavailable", "outcome_unknown"):
+            with self.subTest(code=code):
+                state["port_responses"] = {"move": json.dumps({"error": {"code": code}}) + "\n"}
+                self.adapter_state.write_text(json.dumps(state))
+                result = self.invoke("move_account", request)
+                self.assertEqual(code, result["code"])
+                self.assertEqual(code == "backend_unavailable", result["retryable"])
+        # Existing query decoding retains its previous malformed-output contract.
+        for raw, code in (("not JSON\n", "invalid_request"), ("{}\n", "backend_unavailable")):
+            state["port_responses"] = {"list": raw}
+            self.adapter_state.write_text(json.dumps(state))
+            result = self.invoke("list_account", {"account_id": "account-a", "limit": 10})
+            self.assertEqual(code, result["code"])
+
     def test_cannot_link_is_url_free_without_stable_identity_or_origin(self) -> None:
         self.write_adapter_state([message("lower-id-1", key=None)])
         listed = self.invoke("list_account", {"account_id": "account-a", "limit": 20})

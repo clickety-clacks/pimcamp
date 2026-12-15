@@ -80,12 +80,24 @@ class CommandOperationsAdapter:
             _kill(process)
             process.stdout.close()
             raise _after_start_error(mutation)
+        normalized_error = False
         try:
             value = loads_one(line)
+            if operation == "move" and mutation:
+                # Only a well-formed error proves a normalized failure after submission.
+                normalized_error = (
+                    isinstance(value, dict) and set(value) == {"error"}
+                    and isinstance(value["error"], dict)
+                    and set(value["error"]) == {"code"}
+                    and isinstance(value["error"]["code"], str)
+                    and value["error"]["code"] in ERROR_CODES
+                )
             result = _port_result(value)
-        except PimcampError:
+        except PimcampError as exc:
             _kill(process)
             process.stdout.close()
+            if operation == "move" and mutation and not normalized_error:
+                raise _after_start_error(True) from exc
             raise
         except Exception as exc:
             _kill(process)
