@@ -1,8 +1,8 @@
 # Guided Google application setup
 
-Implementation brief, 2026-09-08. Mike requested Fable 5.1 to design this flow
-directly. It extends the existing HTML onboarding UI; it is not another setup
-server, mail operation, or OAuth/token-refresh implementation.
+Implementation brief, 2026-09-08. This flow extends the existing HTML
+onboarding UI; it is not another setup server, mail operation, or
+OAuth/token-refresh implementation.
 
 ## Required user journey
 
