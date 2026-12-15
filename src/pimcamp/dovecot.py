@@ -5,6 +5,7 @@ No local UID snapshot or RFC Message-ID is used as durable identity. Protocol
 parsing and hosted-provider continuity still require real lower-adapter evidence.
 """
 
+import base64
 import json
 import re
 from email.utils import getaddresses
@@ -59,6 +60,22 @@ def decode_handle(value: str) -> tuple[str, str, str]:
         return folder, uid, guid
     except (ValueError, TypeError) as exc:
         raise unavailable("The resolved IMAP location is invalid.") from exc
+
+
+def mailbox_display_name(value: str, *, utf8: bool = False) -> str:
+    """Decode rev1 modified UTF-7 for display only; keep selectors byte-exact."""
+    if utf8 or not value.isascii():
+        return value
+    def decode(match):
+        encoded = match.group(1)
+        if not encoded:
+            return "&"
+        try:
+            raw = base64.b64decode(encoded.replace(",", "/") + "=" * (-len(encoded) % 4), validate=True)
+            return raw.decode("utf-16-be")
+        except (ValueError, UnicodeError):
+            return match.group(0)
+    return re.sub(r"&([A-Za-z0-9+,]*)-", decode, value)
 
 
 class DovecotIdentity:
@@ -151,7 +168,7 @@ class DovecotIdentity:
         # Failed SELECT/SEARCH leaves no saved results in this fresh connection.
         commands = [
             "SELECT " + _quoted(folder),
-            "UID SEARCH RETURN (SAVE) X-GUID " + _quoted(current_guid),
+            "UID SEARCH RETURN (SAVE) UID " + _uid(uid) + " X-GUID " + _quoted(current_guid),
             "UID MOVE $ " + _quoted(destination),
         ]
         self._command_groups(commands, deadline, mutation=True)
@@ -166,8 +183,23 @@ class DovecotIdentity:
             raise PimcampError("outcome_unknown", "The IMAP move outcome is unknown.")
         return {"status": "moved"}
 
+    def folder_entries(self, deadline: float):
+        # Each raw invocation is a fresh session; no ENABLE is issued. Rev1
+        # mailbox names therefore use modified UTF-7 unless UTF8=ONLY applies.
+        rows = self._commands(["CAPABILITY", 'LIST "" "*"'], deadline)
+        capabilities = {value.upper() for row in rows
+                        if len(row) >= 2 and row[1] == b"CAPABILITY"
+                        for value in row[2:] if isinstance(value, bytes)}
+        utf8 = b"UTF8=ONLY" in capabilities
+        return [{"folder": name, "name": mailbox_display_name(name, utf8=utf8)}
+                for name in self._folder_names(rows)]
+
     def folders(self, deadline: float) -> list[str]:
         rows = self._commands(['LIST "" "*"'], deadline)
+        return self._folder_names(rows)
+
+    @staticmethod
+    def _folder_names(rows):
         folders = []
         for row in rows:
             if len(row) >= 2 and row[1] == b"LIST":
