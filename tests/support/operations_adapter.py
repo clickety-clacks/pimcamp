@@ -34,6 +34,8 @@ def main() -> int:
     with calls_path.open("a", encoding="utf-8") as calls:
         calls.write(json.dumps(call, separators=(",", ":")) + "\n")
 
+    if operation == "list_folders" and "folders" in state:
+        return output({"ok": {"folders": state["folders"]}})
     if operation == "list":
         if behavior.get("list") == "hang":
             hang()
@@ -45,7 +47,13 @@ def main() -> int:
         except ValueError:
             return output({"error": {"code": "invalid_request"}})
         limit = request["limit"]
-        messages = state["messages"][offset : offset + limit]
+        collection = state["messages"]
+        if "folders" in state:
+            folder = request.get("folder", "INBOX")
+            collection = [
+                message for message in collection if message["identity_evidence"]["folder"] == folder
+            ]
+        messages = collection[offset : offset + limit]
         summaries = []
         for message in messages:
             summary = {
@@ -59,7 +67,7 @@ def main() -> int:
                 summary["identity_evidence"] = message["identity_evidence"]
             summaries.append(summary)
         next_offset = offset + len(messages)
-        next_cursor = f"page:{next_offset}" if next_offset < len(state["messages"]) else None
+        next_cursor = f"page:{next_offset}" if next_offset < len(collection) else None
         value = {"ok": {"messages": summaries, "next_cursor": next_cursor}}
         if behavior.get("list") == "cleanup_hang":
             output(value)
@@ -73,6 +81,20 @@ def main() -> int:
             if identity_matches(message.get("identity_evidence"), evidence)
         ]
         return output({"ok": {"matches": matches}})
+    if operation == "move" and "folders" in state:
+        destination = request["destination_folder"]
+        if destination not in {folder["folder"] for folder in state["folders"]}:
+            return output({"error": {"code": "not_found"}})
+        for message in state["messages"]:
+            if message["adapter_id"] == request["adapter_id"]:
+                evidence = message["identity_evidence"]
+                if evidence["folder"] != request.get("source_folder", "INBOX"):
+                    return output({"error": {"code": "conflict"}})
+                evidence["folder"] = destination
+                message["adapter_id"] = "moved-" + message["adapter_id"]
+                state_path.write_text(json.dumps(state))
+                return output({"ok": {"status": "moved"}})
+        return output({"error": {"code": "not_found"}})
     if operation == "read":
         for message in state["messages"]:
             if message["adapter_id"] == request["adapter_id"]:

@@ -82,6 +82,7 @@ class MailV2Case(unittest.TestCase):
         mail_origin: str | None = ORIGIN,
         selectable_from: list[dict[str, object]] | None = None,
         alias_discovery_state: str = "supported-complete",
+        additional_grants: tuple[str, ...] = (),
     ) -> None:
         digest = hashlib.sha256(self.credential.encode()).hexdigest()
         command = [sys.executable, str(PORT_ADAPTER), str(self.adapter_state), str(self.calls)]
@@ -114,7 +115,7 @@ class MailV2Case(unittest.TestCase):
             "credentials": {
                 digest: {
                     "client_identity": "fixture-agent",
-                    "grants": ["accounts", "account_info", "list_account", "issue_link"],
+                    "grants": ["accounts", "account_info", "list_account", "issue_link", *additional_grants],
                     "account_ids": self.account_ids,
                 }
             },
@@ -263,6 +264,76 @@ class MailV2Case(unittest.TestCase):
             {"account_id": "account-b", "source_ref": listed_b["result"]["messages"][0]["source_ref"]},
         )["result"]
         self.assertNotEqual(locator, linked_b["locator"])
+
+    def test_subfolder_cli_move_preserves_private_viewer_link(self) -> None:
+        self.account_ids = ["account-a", "account-b"]
+        self.write_config(
+            capability="native",
+            additional_grants=("list_folders", "read_account", "move_account"),
+        )
+        source_folder = "Projects/Current"
+        destination_folder = "Projects/Filed"
+        folders = [
+            {"folder": folder, "name": folder}
+            for folder in ("INBOX", source_folder, destination_folder)
+        ]
+        first = message("source-id-1")
+        second = message("source-id-2", key="stable-message-2")
+        for item in (first, second):
+            item["identity_evidence"].update(continuity="native", folder=source_folder)
+        self.adapter_state.write_text(json.dumps({"folders": folders, "messages": [first, second]}))
+
+        def invoke(operation, **inputs):
+            response = self.invoke(operation, {"account_id": "account-a", **inputs})
+            self.assertIn("result", response, response)
+            return response["result"]
+
+        self.assertEqual({"account_id": "account-a", "folders": folders}, invoke("list_folders"))
+        self.assertEqual([], invoke("list_account", limit=10)["messages"])
+        listed = invoke("list_account", folder=source_folder, limit=1)
+        source_ref = listed["messages"][0]["source_ref"]
+        cursor = listed["next_cursor"]
+        self.assertTrue(cursor)
+        self.assertEqual(1, len(invoke("list_account", folder=source_folder, limit=1, cursor=cursor)["messages"]))
+        wrong_folder = self.invoke(
+            "list_account",
+            {"account_id": "account-a", "folder": destination_folder, "limit": 1, "cursor": cursor},
+        )
+        self.assertIn("code", wrong_folder)
+        read = invoke("read_account", source_ref=source_ref)
+        self.assertEqual("account-a", read["account_id"])
+        self.assertEqual(first["subject"], read["message"]["subject"])
+        self.assertEqual(first["body_parts"], read["message"]["body_parts"])
+        linked = invoke("issue_link", source_ref=source_ref)
+        locator = linked["locator"]
+        self.assertEqual(f"{ORIGIN}/mail/m/{locator}", linked["url"])
+
+        denied = self.invoke(
+            "move_account",
+            {"account_id": "account-b", "source_ref": source_ref, "destination_folder": destination_folder},
+        )
+        self.assertIn("code", denied)
+        self.assertEqual([], self.calls_for("move"))
+        self.assertEqual(
+            {"account_id": "account-a", "status": "moved"},
+            invoke("move_account", source_ref=source_ref, destination_folder=destination_folder),
+        )
+        self.assertEqual(1, len(invoke("list_account", folder=source_folder, limit=10)["messages"]))
+        arrived = invoke("list_account", folder=destination_folder, limit=10)["messages"]
+        self.assertEqual(1, len(arrived))
+        self.assertEqual(first["subject"], arrived[0]["subject"])
+        self.assertEqual(locator, invoke("issue_link", source_ref=arrived[0]["source_ref"])["locator"])
+        self.assertEqual(read, invoke("read_account", source_ref=source_ref))
+        self.assertEqual("moved-source-id-1", self.calls_for("read")[-1]["adapter_id"])
+
+        app = self.app()
+        cookie, _ = self.establish_session(app)
+        response = app.handle(
+            "GET", f"/mail/api/v2/messages/{locator}", self.authenticated_headers(cookie), b"",
+        )
+        self.assertEqual(200, response.status)
+        self.assertEqual(first["subject"], json.loads(response.body)["source"]["subject"])
+        self.assertEqual("moved-source-id-1", self.calls_for("read")[-1]["adapter_id"])
 
     def test_cannot_link_is_url_free_without_stable_identity_or_origin(self) -> None:
         self.write_adapter_state([message("lower-id-1", key=None)])
