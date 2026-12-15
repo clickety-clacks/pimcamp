@@ -168,14 +168,16 @@ normalized `reason`, with no locator or URL.
 `list_folders` takes `{"account_id":"…"}` and returns `account_id` and
 `folders`, each with an opaque `folder` selector and display `name`, including
 subfolders. Use these selectors unchanged in `list_account.folder` or
-`move_account.destination_folder`. Omitting `folder` preserves the configured
+`move_account.source_folder` and `move_account.destination_folder`.
+Omitting `folder` preserves the configured
 default collection and existing default cursors. Explicit-folder cursors belong
 to that account and folder; keep both unchanged across pages.
 
 `read_account` takes `{"account_id":"…","source_ref":"…"}` and returns
 `account_id` and `message` with `from`, `to`, `cc`, `reply_to`, `subject`,
 `sent_at`, and `body_parts`. `move_account` takes those same inputs plus
-`destination_folder`, and returns `{"account_id":"…","status":"moved"}`.
+`source_folder` and `destination_folder`, and returns
+`{"account_id":"…","status":"moved"}`.
 Each requires its own operation grant and the selected account grant. Existing
 grants are unchanged. Read and move resolve account-bound stable identity;
 unknown sources, changed adapter context, missing evidence, and ambiguous
@@ -189,9 +191,13 @@ Private command adapters receive `list_folders {}` returning
 `{"folders":[{"folder":"opaque selector","name":"display name"}]}`.
 An explicit selection adds `folder` to the existing private `list` request;
 default requests stay unchanged. Move receives `adapter_id` from stable
-identity resolution, `source_folder` from observed identity evidence, and
-`destination_folder`, and returns `{"status":"moved"}`. The resolved handle
-must remain authoritative when older folder evidence predates a move.
+identity resolution, explicit `source_folder` and `destination_folder` selectors,
+and returns `{"status":"moved"}`. The source reference supplies stable identity;
+the caller supplies the intended
+source folder independently. For a subsequent move with the same source
+reference, pass the previous destination as the new source. Unrelated Gmail
+labels remain unchanged. A retry with source absent and destination present
+may succeed; when both are absent, the adapter reports `conflict`.
 
 The browser routes are `GET /mail/m/{locator}`, the authenticated static assets
 `GET /mail/assets/{name}` (`mail.css`, `mail-client.js`, `mail-drafts.js`,

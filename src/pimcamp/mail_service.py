@@ -158,12 +158,12 @@ class AccountMailService:
         return {"account_id": account_id, "message": message}
 
     def move_account(self, value: dict[str, Any]) -> dict[str, Any]:
-        account, evidence, adapter_id = self._source_identity(
+        account, _, adapter_id = self._source_identity(
             value["account_id"], value["source_ref"]
         )
         service = self._service(account)
         result = service.operations.call(
-            "move", {"adapter_id": adapter_id, "source_folder": evidence["folder"],
+            "move", {"adapter_id": adapter_id, "source_folder": value["source_folder"],
                      "destination_folder": value["destination_folder"]},
             service._deadline(), mutation=True,
         )

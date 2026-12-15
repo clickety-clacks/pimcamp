@@ -29,6 +29,8 @@ def main() -> int:
     if operation == "send":
         call["threading_present"] = request.get("threading") is not None
         call["sender"] = request.get("sender")
+    if operation == "move":
+        call.update(source_folder=request["source_folder"], destination_folder=request["destination_folder"])
     if operation == "read":
         call["adapter_id"] = request["adapter_id"]
     with calls_path.open("a", encoding="utf-8") as calls:
@@ -88,7 +90,9 @@ def main() -> int:
         for message in state["messages"]:
             if message["adapter_id"] == request["adapter_id"]:
                 evidence = message["identity_evidence"]
-                if evidence["folder"] != request.get("source_folder", "INBOX"):
+                if evidence["folder"] != request["source_folder"]:
+                    if evidence["folder"] == destination:
+                        return output({"ok": {"status": "moved"}})
                     return output({"error": {"code": "conflict"}})
                 evidence["folder"] = destination
                 message["adapter_id"] = "moved-" + message["adapter_id"]
