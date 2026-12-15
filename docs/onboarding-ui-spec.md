@@ -1,7 +1,6 @@
 # Pimcamp account onboarding UI
 
 Status: implementation brief, 2026-09-04. Owner: Pimcamp PO.
-Design implementer requested by Mike: Claude 5.1; do not substitute silently.
 
 ## Product objective
 
