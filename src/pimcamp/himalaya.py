@@ -5,6 +5,7 @@ bbdfb09b8b8841a509df463a80066531fb81af04 and its locked pimalaya-cli 0.2.4
 printer. Parser fixtures must still come from a real credentialed capture.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email import policy
 from email.headerregistry import Address
@@ -123,7 +124,7 @@ class HimalayaOperationsAdapter:
         output = self._run_json(
             ["gmail", "messages", "modify", identifier,
              "--add-label", destination, "--remove-label", source],
-            None, deadline, mutation=True)
+            None, deadline, mutation=True, folder_move=True)
         if output != {"message": f"Gmail message `{identifier}` successfully modified"}:
             raise PimcampError("outcome_unknown", "The Gmail move outcome is unknown.")
         return {"status": "moved"}
@@ -245,17 +246,14 @@ class HimalayaOperationsAdapter:
                 "unread": "UNREAD" in labels}
 
     def _gmail_native_list(self, payload: dict[str, Any], deadline: float):
-        page, limit, folder = _page(payload.get("cursor")), payload["limit"], payload["folder"]
-        token = None
-        # Preserve page:N semantics, including page-size and exhaustion behavior
-        # of shared GmailBackend.list_envelopes, without shared mailbox aliases.
-        for index in range(page):
-            ids, token = self._gmail_native_ids(folder, limit, token, deadline)
-            if index < page - 1 and token is None:
-                return {"messages": [], "next_cursor": None, "_folder": folder}
-        messages = [self._gmail_native_summary(identifier, deadline) for identifier in ids]
-        return {"messages": messages, "next_cursor": f"page:{page + 1}" if len(messages) == limit else None,
-                "_folder": folder}
+        limit, folder = payload["limit"], payload["folder"]
+        ids, token = self._gmail_native_ids(folder, limit, payload.get("cursor"), deadline)
+        # Pinned CLI offers individual metadata gets, not batch get. Keep a
+        # modest private fan-out, ordered results and one absolute deadline.
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            messages = list(workers.map(
+                lambda identifier: self._gmail_native_summary(identifier, deadline), ids))
+        return {"messages": messages, "next_cursor": token, "_folder": folder}
 
     def _read(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
         output = self._run_json(
@@ -408,11 +406,14 @@ class HimalayaOperationsAdapter:
         mutation: bool = False,
         missing_is_not_found: bool = False,
         pre_submission_retry_safe: bool = False,
+        folder_move: bool = False,
     ) -> Any:
         command = self._base_command() + args
         try:
             timeout = _remaining(deadline)
         except PimcampError as exc:
+            if folder_move:
+                raise NotSubmittedError("Himalaya did not start the folder move.") from exc
             if pre_submission_retry_safe:
                 raise NotSubmittedError("Himalaya did not start the reply submission.") from exc
             raise _after_attempt(mutation, "Himalaya exceeded its wait bound.") from exc

@@ -52,7 +52,7 @@ class SubfolderMoveCase(unittest.TestCase):
                                  "destination_folder": "Label_nested"}, 10, mutation=True)
         adapter._run_json.assert_called_once_with(
             ["gmail", "messages", "modify", "native-id", "--add-label", "Label_nested",
-             "--remove-label", "Label_source"], None, 10, mutation=True)
+             "--remove-label", "Label_source"], None, 10, mutation=True, folder_move=True)
 
     def test_gmail_default_name_is_forwarded_and_explicit_selector_is_preserved(self):
         from types import SimpleNamespace
@@ -154,16 +154,16 @@ class SubfolderMoveCase(unittest.TestCase):
         from types import SimpleNamespace
         from pimcamp.himalaya import HimalayaOperationsAdapter
         adapter = HimalayaOperationsAdapter(SimpleNamespace(backend="gmail", inbox="work"))
-        adapter._gmail_native_ids = Mock(side_effect=[(["a"], "opaque"), (["b"], "more")])
-        adapter._gmail_native_summary = Mock(return_value={"adapter_id": "b"})
-        result = adapter.call("list", {"folder": "Label_7", "limit": 1, "cursor": "page:2"}, 10)
-        self.assertEqual(result, {"messages": [{"adapter_id": "b"}], "next_cursor": "page:3"})
-        self.assertEqual(adapter._gmail_native_ids.call_args.args, ("Label_7", 1, "opaque", 10))
-        adapter._gmail_native_ids = Mock(return_value=([], None))
-        adapter._gmail_native_summary.reset_mock()
-        self.assertEqual(adapter.call("list", {"folder": "Label_7", "limit": 1, "cursor": "page:2"}, 10),
-                         {"messages": [], "next_cursor": None})
-        adapter._gmail_native_summary.assert_not_called()
+        adapter._gmail_native_ids = Mock(return_value=(["a"], "provider-next"))
+        adapter._gmail_native_summary = Mock(return_value={"adapter_id": "a"})
+        result = adapter.call("list", {"folder": "Label_7", "limit": 2, "cursor": "provider-current"}, 10)
+        self.assertEqual(result, {"messages": [{"adapter_id": "a"}], "next_cursor": "provider-next"})
+        adapter._gmail_native_ids.assert_called_once_with("Label_7", 2, "provider-current", 10)
+        # Full final page must not synthesize continuation.
+        adapter._gmail_native_ids = Mock(return_value=(["a", "b"], None))
+        adapter._gmail_native_summary = Mock(side_effect=lambda identifier, deadline: {"adapter_id": identifier})
+        self.assertIsNone(adapter.call("list", {"folder": "Label_7", "limit": 2}, 10)["next_cursor"])
+        adapter._gmail_native_ids.assert_called_once_with("Label_7", 2, None, 10)
 
     def test_imap_display_encoding_keeps_wire_selectors(self):
         from pimcamp.dovecot import mailbox_display_name
@@ -200,7 +200,7 @@ class SubfolderMoveCase(unittest.TestCase):
         adapter = HimalayaOperationsAdapter(SimpleNamespace(backend="gmail", inbox="work"))
         labels = {"A", "UNREAD", "Other"}
         adapter._native_message_labels = Mock(side_effect=lambda key, deadline: set(labels))
-        def applied_response_lost(args, data, deadline, *, mutation=False):
+        def applied_response_lost(args, data, deadline, *, mutation=False, folder_move=False):
             self.assertTrue(mutation)
             labels.add(args[args.index("--add-label") + 1])
             labels.discard(args[args.index("--remove-label") + 1])
@@ -222,3 +222,122 @@ class SubfolderMoveCase(unittest.TestCase):
         self.assertEqual(adapter.call("move", {**payload, "source_folder": "B", "destination_folder": "A"},
                                       10, mutation=True), {"status": "moved"})
         self.assertEqual(adapter._run_json.call_count, 2)
+
+
+    def test_large_page_with_synthetic_process_overhead_shares_deadline(self):
+        import threading
+        import time
+        from types import SimpleNamespace
+        from pimcamp.himalaya import HimalayaOperationsAdapter, _remaining
+        adapter = HimalayaOperationsAdapter(SimpleNamespace(backend="gmail", inbox="work"))
+        identifiers = [str(i) for i in range(100)]
+        adapter._gmail_native_ids = Mock(return_value=(identifiers, None))
+        lock = threading.Lock()
+        active = peak = 0
+        deadline = time.monotonic() + 10
+        started = time.monotonic()
+        def normalized_metadata(identifier, observed_deadline):
+            nonlocal active, peak
+            self.assertEqual(observed_deadline, deadline)
+            _remaining(observed_deadline)
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                time.sleep(0.25)  # normalized process/credential/TLS overhead model
+                _remaining(observed_deadline)
+                return {"adapter_id": identifier}
+            finally:
+                with lock:
+                    active -= 1
+        adapter._gmail_native_summary = normalized_metadata
+        result = adapter.call("list", {"folder": "Label_7", "limit": 100}, deadline)
+        self.assertEqual([item["adapter_id"] for item in result["messages"]], identifiers)
+        self.assertIsNone(result["next_cursor"])
+        self.assertGreater(peak, 1)
+        self.assertLessEqual(peak, 4)
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_expired_folder_move_deadline_is_known_not_submitted_with_zero_launches(self):
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from pimcamp.errors import NotSubmittedError
+        from pimcamp.himalaya import HimalayaOperationsAdapter
+        adapter = HimalayaOperationsAdapter(SimpleNamespace(backend="gmail", inbox="work"))
+        adapter._base_command = Mock(return_value=["not-executed"])
+        adapter._native_message_labels = Mock(return_value={"A"})
+        with patch("pimcamp.himalaya.subprocess.Popen") as spawn:
+            with self.assertRaises(NotSubmittedError):
+                adapter.call("move", {"adapter_id": "stable-id", "source_folder": "A",
+                                     "destination_folder": "B"}, time.monotonic() - 1, mutation=True)
+            spawn.assert_not_called()
+            # Dovecot raw MOVE uses the same pre-launch classification.
+            with self.assertRaises(NotSubmittedError):
+                adapter._run_json(["imap", "raw"], b"commands", time.monotonic() - 1,
+                                  mutation=True, folder_move=True)
+            spawn.assert_not_called()
+            # Other mutation preflight behavior is unchanged.
+            with self.assertRaises(PimcampError) as caught:
+                adapter._run_json(["smtp", "send"], None, time.monotonic() - 1, mutation=True)
+            self.assertNotIsInstance(caught.exception, NotSubmittedError)
+            self.assertEqual(caught.exception.code, "outcome_unknown")
+
+    def test_native_token_round_trips_through_folder_scoped_public_cursor(self):
+        import json
+        from unittest.mock import patch
+        from pimcamp.config import load
+        from pimcamp.himalaya import HimalayaOperationsAdapter
+        from pimcamp.mail_service import AccountMailService
+        from pimcamp.state import State
+        fixture = test_mail_v2.MailV2Case("runTest")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.write_config(capability="native")
+        raw = json.loads(fixture.config_path.read_text())
+        account = raw["mail_accounts"]["account-a"]
+        account["operations_adapter"] = {
+            "kind": "himalaya", "executable": "/not-installed/himalaya", "backend": "gmail",
+            "account": "fixture-account", "config_paths": [], "inbox": "work", "junk_mailbox": None,
+            "from": {"name": None, "address": account["address"]}}
+        fixture.config_path.write_text(json.dumps(raw))
+        state = State(fixture.state_path)
+        self.addCleanup(state.close)
+        service = AccountMailService(load(fixture.config_path), state, "fixture-agent", {"account-a"})
+        summary = {"adapter_id": "native", "from": [], "subject": "Subject",
+                   "received_at": None, "unread": True}
+        with patch.object(HimalayaOperationsAdapter, "_gmail_native_ids",
+                          side_effect=[(["native"], "opaque-provider-token"), (["native"], None)]) as ids, \
+                patch.object(HimalayaOperationsAdapter, "_gmail_native_summary", return_value=summary), \
+                patch("pimcamp.himalaya.subprocess.Popen", side_effect=AssertionError("No real tool")):
+            first = service.list_account({"account_id": "account-a", "folder": "Label_7", "limit": 2})
+            self.assertIsNotNone(first["next_cursor"])
+            self.assertNotEqual(first["next_cursor"], "opaque-provider-token")
+            with self.assertRaises(PimcampError):
+                service.list_account({"account_id": "account-a", "folder": "Label_8", "limit": 2,
+                                      "cursor": first["next_cursor"]})
+            self.assertEqual(ids.call_count, 1)
+            second = service.list_account({"account_id": "account-a", "folder": "Label_7", "limit": 2,
+                                           "cursor": first["next_cursor"]})
+            self.assertIsNone(second["next_cursor"])
+            self.assertEqual(ids.call_args.args[:3], ("Label_7", 2, "opaque-provider-token"))
+
+    def test_launched_folder_move_timeout_remains_unknown(self):
+        import subprocess
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from pimcamp.errors import NotSubmittedError
+        from pimcamp.himalaya import HimalayaOperationsAdapter
+        adapter = HimalayaOperationsAdapter(SimpleNamespace(backend="gmail", inbox="work"))
+        adapter._base_command = Mock(return_value=["not-executed"])
+        process = Mock()
+        process.communicate.side_effect = subprocess.TimeoutExpired("model", 1)
+        with patch("pimcamp.himalaya.subprocess.Popen", return_value=process) as spawn, \
+                patch("pimcamp.himalaya._kill"):
+            with self.assertRaises(PimcampError) as caught:
+                adapter._run_json(["gmail", "messages", "modify", "id"], None, time.monotonic() + 1,
+                                  mutation=True, folder_move=True)
+            self.assertEqual(caught.exception.code, "outcome_unknown")
+            self.assertNotIsInstance(caught.exception, NotSubmittedError)
+            spawn.assert_called_once()

@@ -298,7 +298,7 @@ class DovecotIdentity:
         tags = [f"pc{i}" for i in range(len(commands))]
         raw = "".join(f"{tag} {command}\r\n" for tag, command in zip(tags, commands))
         output = self.run_json(["imap", "raw"], raw.encode("utf-8"), deadline,
-                               **({"mutation": True} if mutation else {}))
+                               **({"mutation": True, "folder_move": True} if mutation else {}))
         if not isinstance(output, dict) or set(output) != {"message"} or not isinstance(output["message"], str):
             if mutation:
                 raise PimcampError("outcome_unknown", "The IMAP move outcome is unknown.")
