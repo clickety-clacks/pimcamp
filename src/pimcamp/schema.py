@@ -21,7 +21,10 @@ _OPERATIONS = {
 _V2_OPERATIONS = {
     "accounts": (set(), set()),
     "account_info": ({"account_id"}, set()),
-    "list_account": ({"account_id", "limit"}, {"cursor"}),
+    "list_account": ({"account_id", "limit"}, {"cursor", "folder"}),
+    "list_folders": ({"account_id"}, set()),
+    "read_account": ({"account_id", "source_ref"}, set()),
+    "move_account": ({"account_id", "source_ref", "source_folder", "destination_folder"}, set()),
     "issue_link": ({"account_id", "source_ref"}, set()),
 }
 
@@ -134,7 +137,7 @@ def validate_envelope(operation: str, value: Any) -> tuple[str | None, dict[str,
 def validate_v2_input(operation: str, value: dict[str, Any]) -> dict[str, Any]:
     if operation == "accounts":
         return {}
-    if operation == "account_info":
+    if operation in {"account_info", "list_folders"}:
         return {"account_id": _nonempty_string(value["account_id"])}
     if operation == "list_account":
         limit = value["limit"]
@@ -146,8 +149,13 @@ def validate_v2_input(operation: str, value: dict[str, Any]) -> dict[str, Any]:
         }
         if "cursor" in value:
             result["cursor"] = _nonempty_string(value["cursor"])
+        if "folder" in value:
+            result["folder"] = _nonempty_string(value["folder"])
         return result
-    if operation == "issue_link":
+    if operation == "move_account":
+        return {key: _nonempty_string(value[key]) for key in
+                ("account_id", "source_ref", "source_folder", "destination_folder")}
+    if operation in {"issue_link", "read_account"}:
         return {
             "account_id": _nonempty_string(value["account_id"]),
             "source_ref": _nonempty_string(value["source_ref"]),

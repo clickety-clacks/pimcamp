@@ -82,6 +82,7 @@ class MailV2Case(unittest.TestCase):
         mail_origin: str | None = ORIGIN,
         selectable_from: list[dict[str, object]] | None = None,
         alias_discovery_state: str = "supported-complete",
+        additional_grants: tuple[str, ...] = (),
     ) -> None:
         digest = hashlib.sha256(self.credential.encode()).hexdigest()
         command = [sys.executable, str(PORT_ADAPTER), str(self.adapter_state), str(self.calls)]
@@ -114,7 +115,7 @@ class MailV2Case(unittest.TestCase):
             "credentials": {
                 digest: {
                     "client_identity": "fixture-agent",
-                    "grants": ["accounts", "account_info", "list_account", "issue_link"],
+                    "grants": ["accounts", "account_info", "list_account", "issue_link", *additional_grants],
                     "account_ids": self.account_ids,
                 }
             },
@@ -263,6 +264,194 @@ class MailV2Case(unittest.TestCase):
             {"account_id": "account-b", "source_ref": listed_b["result"]["messages"][0]["source_ref"]},
         )["result"]
         self.assertNotEqual(locator, linked_b["locator"])
+
+    def test_subfolder_cli_move_preserves_private_viewer_link(self) -> None:
+        self.account_ids = ["account-a", "account-b"]
+        self.write_config(
+            capability="native",
+            additional_grants=("list_folders", "read_account", "move_account"),
+        )
+        source_folder = "Projects/Current"
+        destination_folder = "Projects/Filed"
+        folders = [
+            {"folder": folder, "name": folder}
+            for folder in ("INBOX", source_folder, destination_folder)
+        ]
+        first = message("source-id-1")
+        second = message("source-id-2", key="stable-message-2")
+        for item in (first, second):
+            item["identity_evidence"].update(continuity="native", folder=source_folder)
+        self.adapter_state.write_text(json.dumps({"folders": folders, "messages": [first, second]}))
+
+        def invoke(operation, **inputs):
+            response = self.invoke(operation, {"account_id": "account-a", **inputs})
+            self.assertIn("result", response, response)
+            return response["result"]
+
+        self.assertEqual({"account_id": "account-a", "folders": folders}, invoke("list_folders"))
+        self.assertEqual([], invoke("list_account", limit=10)["messages"])
+        listed = invoke("list_account", folder=source_folder, limit=1)
+        source_ref = listed["messages"][0]["source_ref"]
+        cursor = listed["next_cursor"]
+        self.assertTrue(cursor)
+        self.assertEqual(1, len(invoke("list_account", folder=source_folder, limit=1, cursor=cursor)["messages"]))
+        wrong_folder = self.invoke(
+            "list_account",
+            {"account_id": "account-a", "folder": destination_folder, "limit": 1, "cursor": cursor},
+        )
+        self.assertIn("code", wrong_folder)
+        read = invoke("read_account", source_ref=source_ref)
+        self.assertEqual("account-a", read["account_id"])
+        self.assertEqual(first["subject"], read["message"]["subject"])
+        self.assertEqual(first["body_parts"], read["message"]["body_parts"])
+        linked = invoke("issue_link", source_ref=source_ref)
+        locator = linked["locator"]
+        self.assertEqual(f"{ORIGIN}/mail/m/{locator}", linked["url"])
+
+        denied = self.invoke(
+            "move_account",
+            {"account_id": "account-b", "source_ref": source_ref, "source_folder": source_folder, "destination_folder": destination_folder},
+        )
+        self.assertIn("code", denied)
+        self.assertEqual([], self.calls_for("move"))
+        self.assertEqual(
+            {"account_id": "account-a", "status": "moved"},
+            invoke("move_account", source_ref=source_ref, source_folder=source_folder, destination_folder=destination_folder),
+        )
+        self.assertEqual(1, len(invoke("list_account", folder=source_folder, limit=10)["messages"]))
+        arrived = invoke("list_account", folder=destination_folder, limit=10)["messages"]
+        self.assertEqual(1, len(arrived))
+        self.assertEqual(first["subject"], arrived[0]["subject"])
+        self.assertEqual(locator, invoke("issue_link", source_ref=arrived[0]["source_ref"])["locator"])
+        self.assertEqual(read, invoke("read_account", source_ref=source_ref))
+        self.assertEqual("moved-source-id-1", self.calls_for("read")[-1]["adapter_id"])
+
+        # A retry is already complete, even though the listing reference predates it.
+        self.assertEqual(
+            {"account_id": "account-a", "status": "moved"},
+            invoke("move_account", source_ref=source_ref, source_folder=source_folder,
+                   destination_folder=destination_folder),
+        )
+        self.assertEqual(
+            {"account_id": "account-a", "status": "moved"},
+            invoke("move_account", source_ref=source_ref, source_folder=destination_folder,
+                   destination_folder="INBOX"),
+        )
+        self.assertEqual([], invoke("list_account", folder=destination_folder, limit=10)["messages"])
+        self.assertEqual(1, len(invoke("list_account", folder="INBOX", limit=10)["messages"]))
+        self.assertEqual(read, invoke("read_account", source_ref=source_ref))
+        self.assertEqual(locator, invoke("issue_link", source_ref=source_ref)["locator"])
+        conflict = self.invoke("move_account", {
+            "account_id": "account-a", "source_ref": source_ref,
+            "source_folder": source_folder, "destination_folder": destination_folder,
+        })
+        self.assertEqual("conflict", conflict["code"])
+        self.assertEqual(destination_folder, self.calls_for("move")[-2]["source_folder"])
+
+        app = self.app()
+        cookie, _ = self.establish_session(app)
+        response = app.handle(
+            "GET", f"/mail/api/v2/messages/{locator}", self.authenticated_headers(cookie), b"",
+        )
+        self.assertEqual(200, response.status)
+        self.assertEqual(first["subject"], json.loads(response.body)["source"]["subject"])
+        self.assertEqual("moved-moved-source-id-1", self.calls_for("read")[-1]["adapter_id"])
+
+    def test_command_move_deadline_covers_exited_leader_with_open_writer(self) -> None:
+        import signal
+
+        self.write_config(additional_grants=("move_account",))
+        config = json.loads(self.config_path.read_text())
+        config["adapter_wait_seconds"] = 0.3
+        self.config_path.write_text(json.dumps(config))
+        self.write_adapter_state([message("source-id-1")])
+        listed = self.invoke("list_account", {"account_id": "account-a", "limit": 10})
+        source_ref = listed["result"]["messages"][0]["source_ref"]
+        pid_file = self.root / "helper.pid"
+        for response in ('{"ok":{"status":"moved"}}\n',
+                         '{"error":{"code":"backend_unavailable"}}\n'):
+            with self.subTest(response=response):
+                state = json.loads(self.adapter_state.read_text())
+                state.update(behavior={"move": "exited_leader_open_writer"},
+                             port_responses={"move": response}, helper_pid_file=str(pid_file))
+                self.adapter_state.write_text(json.dumps(state))
+                started = time.monotonic()
+                try:
+                    result = self.invoke("move_account", {
+                        "account_id": "account-a", "source_ref": source_ref,
+                        "source_folder": "INBOX", "destination_folder": "Filed",
+                    })
+                    self.assertEqual("outcome_unknown", result["code"])
+                    self.assertFalse(result["retryable"])
+                    self.assertLess(time.monotonic() - started, 2)
+                    # A killed orphan may remain a zombie until the system reaps it.
+                    proc_status = Path(f"/proc/{pid_file.read_text()}/stat")
+                    if proc_status.exists():
+                        self.assertEqual("Z", proc_status.read_text().split()[2])
+                finally:
+                    if pid_file.exists():
+                        try:
+                            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        pid_file.unlink()
+
+    def test_command_move_launch_failure_remains_not_submitted(self) -> None:
+        from pimcamp.adapters import CommandOperationsAdapter
+        from pimcamp.config import AdapterConfig
+        from pimcamp.errors import NotSubmittedError
+
+        adapter = CommandOperationsAdapter(AdapterConfig(
+            kind="command", command=(str(self.root / "absent-adapter"),), raw={},
+        ))
+        with self.assertRaises(NotSubmittedError) as caught:
+            adapter.call("move", {"adapter_id": "opaque", "source_folder": "INBOX",
+                                  "destination_folder": "Filed"},
+                         time.monotonic() + 2, mutation=True)
+        self.assertEqual("backend_unavailable", caught.exception.code)
+        self.assertTrue(caught.exception.retryable)
+
+    def test_command_move_malformed_output_is_unknown_but_normalized_errors_survive(self) -> None:
+        self.write_config(additional_grants=("move_account",))
+        self.write_adapter_state([message("source-id-1")])
+        listed = self.invoke("list_account", {"account_id": "account-a", "limit": 10})
+        source_ref = listed["result"]["messages"][0]["source_ref"]
+        request = {"account_id": "account-a", "source_ref": source_ref,
+                   "source_folder": "INBOX", "destination_folder": "Filed"}
+        malformed = [
+            "not JSON\n", "{}\n", "[]\n", '{"ok":{},"error":{"code":"conflict"}}\n',
+            '{"error":{}}\n', '{"error":{"code":"invented"}}\n',
+            '{"error":{"code":[]}}\n', '{"error":{"code":"conflict","extra":true}}\n',
+            '{"ok":{}}\n', '{"ok":{"status":"other"}}\n',
+            # Contradictory and malformed trailing output after a retryable error.
+            '{"error":{"code":"backend_unavailable"}}\n{"ok":{"status":"moved"}}\n',
+            '{"error":{"code":"backend_unavailable"}}\nnot JSON\n',
+            '{"error":{"code":"conflict"}}\n{"error":{"code":"backend_unavailable"}}\n',
+        ]
+        for raw in malformed:
+            with self.subTest(raw=raw):
+                state = json.loads(self.adapter_state.read_text())
+                state["port_responses"] = {"move": raw}
+                self.adapter_state.write_text(json.dumps(state))
+                before = len(self.calls_for("move"))
+                result = self.invoke("move_account", request)
+                self.assertEqual("outcome_unknown", result["code"])
+                self.assertFalse(result["retryable"])
+                self.assertEqual(before + 1, len(self.calls_for("move")))
+        for code in ("conflict", "not_found", "unsupported", "invalid_request",
+                     "permission_denied", "backend_unavailable", "outcome_unknown"):
+            with self.subTest(code=code):
+                state["port_responses"] = {"move": json.dumps({"error": {"code": code}}) + "\n \t\n"}
+                self.adapter_state.write_text(json.dumps(state))
+                result = self.invoke("move_account", request)
+                self.assertEqual(code, result["code"])
+                self.assertEqual(code == "backend_unavailable", result["retryable"])
+        # Existing query decoding retains its previous malformed-output contract.
+        for raw, code in (("not JSON\n", "invalid_request"), ("{}\n", "backend_unavailable")):
+            state["port_responses"] = {"list": raw}
+            self.adapter_state.write_text(json.dumps(state))
+            result = self.invoke("list_account", {"account_id": "account-a", "limit": 10})
+            self.assertEqual(code, result["code"])
 
     def test_cannot_link_is_url_free_without_stable_identity_or_origin(self) -> None:
         self.write_adapter_state([message("lower-id-1", key=None)])

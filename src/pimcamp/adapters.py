@@ -47,6 +47,9 @@ class CommandOperationsAdapter:
         assert process.stdin is not None
         assert process.stdout is not None
 
+        if operation == "move" and mutation:
+            return self._move_response(process, payload, deadline)
+
         def write_request() -> None:
             assert process.stdin is not None
             try:
@@ -105,6 +108,46 @@ class CommandOperationsAdapter:
         if remainder.strip():
             raise _after_start_error(mutation)
         return result
+
+    def _move_response(
+        self, process: subprocess.Popen[bytes], payload: dict[str, Any], deadline: float
+    ) -> Any:
+        try:
+            response, _ = process.communicate(
+                input=dumps_line(payload).encode("utf-8"), timeout=_remaining(deadline)
+            )
+        except (subprocess.TimeoutExpired, OSError, PimcampError) as exc:
+            # The leader may have exited while descendants still hold the pipe.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            raise _after_start_error(True) from exc
+        finally:
+            if process.stdin is not None:
+                process.stdin.close()
+            if process.stdout is not None:
+                process.stdout.close()
+        try:
+            value = loads_one(response)
+        except PimcampError as exc:
+            raise _after_start_error(True) from exc
+        normalized_error = (
+            isinstance(value, dict) and set(value) == {"error"}
+            and isinstance(value["error"], dict) and set(value["error"]) == {"code"}
+            and isinstance(value["error"]["code"], str)
+            and value["error"]["code"] in ERROR_CODES
+        )
+        try:
+            return _port_result(value)
+        except Exception as exc:
+            if normalized_error:
+                raise
+            raise _after_start_error(True) from exc
 
 
 class CommandObservationAdapter:

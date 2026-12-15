@@ -42,6 +42,12 @@ class AccountMailService:
             return self.account_info(value["account_id"])
         if operation == "list_account":
             return self.list_account(value)
+        if operation == "list_folders":
+            return self.list_folders(value["account_id"])
+        if operation == "read_account":
+            return self.read_account(value["account_id"], value["source_ref"])
+        if operation == "move_account":
+            return self.move_account(value)
         if operation == "issue_link":
             return self.issue_link(value["account_id"], value["source_ref"])
         raise PimcampError("unsupported", "The account operation is unsupported.")
@@ -77,8 +83,10 @@ class AccountMailService:
         state = self._state()
         state.ensure_mail_schema()
         service = self._service(account)
-        fingerprint = _account_scope(account)
+        fingerprint = _account_scope(account, value.get("folder"))
         adapter_input: dict[str, Any] = {"limit": value["limit"]}
+        if "folder" in value:
+            adapter_input["folder"] = value["folder"]
         if "cursor" in value:
             adapter_input["cursor"] = state.resolve_cursor(fingerprint, value["cursor"])
         adapter_input["include_identity_evidence"] = True
@@ -113,6 +121,55 @@ class AccountMailService:
             "messages": messages,
             "next_cursor": public_cursor,
         }
+
+    def list_folders(self, account_id: str) -> dict[str, Any]:
+        account = self._account(account_id)
+        service = self._service(account)
+        result = service.operations.call("list_folders", {}, service._deadline())
+        if (not isinstance(result, dict) or set(result) != {"folders"}
+                or not isinstance(result["folders"], list)
+                or any(not isinstance(item, dict) or set(item) != {"folder", "name"}
+                       or any(not isinstance(item[key], str) or not item[key]
+                              for key in ("folder", "name"))
+                       for item in result["folders"])):
+            raise unavailable("The operations adapter returned invalid folders.")
+        return {"account_id": account_id, "folders": result["folders"]}
+
+    def _source_identity(self, account_id: str, source_ref: str):
+        account = self._account(account_id)
+        state = self._state()
+        state.ensure_mail_schema()
+        source = LocatorStore(state, ensure_schema=False).source(source_ref)
+        if source is None:
+            raise PimcampError("not_found", "The source reference is unavailable.")
+        if source["account_id"] != account_id:
+            raise PimcampError("permission_denied", "The source is outside the selected account.")
+        if source["adapter_fingerprint"] != account.operations_fingerprint:
+            raise PimcampError("conflict", "The source adapter context has changed.")
+        evidence = source["identity_evidence"]
+        if evidence is None:
+            raise PimcampError("unsupported", "Stable message identity is not established.")
+        return account, evidence, self._resolve_locator(account, evidence)
+
+    def read_account(self, account_id: str, source_ref: str) -> dict[str, Any]:
+        account, _, adapter_id = self._source_identity(account_id, source_ref)
+        message = self._service(account).read_adapter_message(adapter_id, inbound_display=True)
+        message.pop("threading")
+        return {"account_id": account_id, "message": message}
+
+    def move_account(self, value: dict[str, Any]) -> dict[str, Any]:
+        account, _, adapter_id = self._source_identity(
+            value["account_id"], value["source_ref"]
+        )
+        service = self._service(account)
+        result = service.operations.call(
+            "move", {"adapter_id": adapter_id, "source_folder": value["source_folder"],
+                     "destination_folder": value["destination_folder"]},
+            service._deadline(), mutation=True,
+        )
+        if not isinstance(result, dict) or result != {"status": "moved"}:
+            raise PimcampError("outcome_unknown", "The move outcome is unknown.")
+        return {"account_id": account.account_id, "status": "moved"}
 
     def issue_link(self, account_id: str, source_ref: str) -> dict[str, Any]:
         account = self._account(account_id)
@@ -400,8 +457,10 @@ class AccountMailService:
         return self.state
 
 
-def _account_scope(account: MailAccountConfig) -> str:
+def _account_scope(account: MailAccountConfig, folder: str | None = None) -> str:
     scope = f"{account.account_id}\0{account.operations_fingerprint}".encode("utf-8")
+    if folder is not None:
+        scope += b"\0folder\0" + folder.encode("utf-8")
     return hashlib.sha256(scope).hexdigest()
 
 

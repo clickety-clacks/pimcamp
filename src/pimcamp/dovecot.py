@@ -5,6 +5,7 @@ No local UID snapshot or RFC Message-ID is used as durable identity. Protocol
 parsing and hosted-provider continuity still require real lower-adapter evidence.
 """
 
+import base64
 import json
 import re
 from email.utils import getaddresses
@@ -59,6 +60,22 @@ def decode_handle(value: str) -> tuple[str, str, str]:
         return folder, uid, guid
     except (ValueError, TypeError) as exc:
         raise unavailable("The resolved IMAP location is invalid.") from exc
+
+
+def mailbox_display_name(value: str, *, utf8: bool = False) -> str:
+    """Decode rev1 modified UTF-7 for display only; keep selectors byte-exact."""
+    if utf8 or not value.isascii():
+        return value
+    def decode(match):
+        encoded = match.group(1)
+        if not encoded:
+            return "&"
+        try:
+            raw = base64.b64decode(encoded.replace(",", "/") + "=" * (-len(encoded) % 4), validate=True)
+            return raw.decode("utf-16-be")
+        except (ValueError, UnicodeError):
+            return match.group(0)
+    return re.sub(r"&([A-Za-z0-9+,]*)-", decode, value)
 
 
 class DovecotIdentity:
@@ -129,8 +146,60 @@ class DovecotIdentity:
             raise PimcampError("conflict", "The resolved message identity changed.")
         return item["body"]
 
+    def move(self, handle: str, source: str, destination: str, deadline: float):
+        folder, uid, guid = decode_handle(handle)
+        _quoted(source)
+        _quoted(destination)
+        # Re-resolve account-wide: a retried request may already be at its
+        # destination, and the originally observed UID may have been reused.
+        resolved = self.resolve({
+            "namespace": NAMESPACE, "key": guid, "continuity": "native",
+            "backend": "dovecot", "folder": folder, "generation": None,
+        }, deadline)["matches"]
+        if len(resolved) != 1:
+            raise PimcampError("conflict", "The message location is not unique.")
+        folder, uid, current_guid = decode_handle(resolved[0]["adapter_id"])
+        if folder == destination:
+            return {"status": "moved"}
+        if folder != source:
+            raise PimcampError("conflict", "The message is no longer in the selected source folder.")
+        # SEARCHRES binds MOVE to a native identity in the SAME fresh session.
+        # Never send the observed UID to MOVE: UIDVALIDITY may have changed.
+        # Failed SELECT/SEARCH leaves no saved results in this fresh connection.
+        commands = [
+            "SELECT " + _quoted(folder),
+            "UID SEARCH RETURN (SAVE) UID " + _uid(uid) + " X-GUID " + _quoted(current_guid),
+            "UID MOVE $ " + _quoted(destination),
+        ]
+        self._command_groups(commands, deadline, mutation=True)
+        try:
+            after = self.resolve({
+                "namespace": NAMESPACE, "key": guid, "continuity": "native",
+                "backend": "dovecot", "folder": destination, "generation": None,
+            }, deadline)["matches"]
+        except PimcampError as exc:
+            raise PimcampError("outcome_unknown", "The IMAP move outcome is unknown.") from exc
+        if len(after) != 1 or decode_handle(after[0]["adapter_id"])[0] != destination:
+            raise PimcampError("outcome_unknown", "The IMAP move outcome is unknown.")
+        return {"status": "moved"}
+
+    def folder_entries(self, deadline: float):
+        # Each raw invocation is a fresh session; no ENABLE is issued. Rev1
+        # mailbox names therefore use modified UTF-7 unless UTF8=ONLY applies.
+        rows = self._commands(["CAPABILITY", 'LIST "" "*"'], deadline)
+        capabilities = {value.upper() for row in rows
+                        if len(row) >= 2 and row[1] == b"CAPABILITY"
+                        for value in row[2:] if isinstance(value, bytes)}
+        utf8 = b"UTF8=ONLY" in capabilities
+        return [{"folder": name, "name": mailbox_display_name(name, utf8=utf8)}
+                for name in self._folder_names(rows)]
+
     def folders(self, deadline: float) -> list[str]:
         rows = self._commands(['LIST "" "*"'], deadline)
+        return self._folder_names(rows)
+
+    @staticmethod
+    def _folder_names(rows):
         folders = []
         for row in rows:
             if len(row) >= 2 and row[1] == b"LIST":
@@ -225,13 +294,21 @@ class DovecotIdentity:
     def _commands(self, commands: list[str], deadline: float) -> list[list]:
         return [row for group in self._command_groups(commands, deadline) for row in group]
 
-    def _command_groups(self, commands: list[str], deadline: float) -> list[list[list]]:
+    def _command_groups(self, commands: list[str], deadline: float, *, mutation: bool = False) -> list[list[list]]:
         tags = [f"pc{i}" for i in range(len(commands))]
         raw = "".join(f"{tag} {command}\r\n" for tag, command in zip(tags, commands))
-        output = self.run_json(["imap", "raw"], raw.encode("utf-8"), deadline)
+        output = self.run_json(["imap", "raw"], raw.encode("utf-8"), deadline,
+                               **({"mutation": True, "folder_move": True} if mutation else {}))
         if not isinstance(output, dict) or set(output) != {"message"} or not isinstance(output["message"], str):
+            if mutation:
+                raise PimcampError("outcome_unknown", "The IMAP move outcome is unknown.")
             raise unavailable("Himalaya returned invalid raw IMAP output.")
-        return parse_response(output["message"].encode("utf-8"), tags, grouped=True)
+        try:
+            return parse_response(output["message"].encode("utf-8"), tags, grouped=True)
+        except PimcampError as exc:
+            if mutation:
+                raise PimcampError("outcome_unknown", "The IMAP move outcome is unknown.") from exc
+            raise
 
 
 def _fetch_records(rows: list[list], uids: list[str], body: str | None):

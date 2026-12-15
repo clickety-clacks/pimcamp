@@ -5,6 +5,7 @@ bbdfb09b8b8841a509df463a80066531fb81af04 and its locked pimalaya-cli 0.2.4
 printer. Parser fixtures must still come from a real credentialed capture.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email import policy
 from email.headerregistry import Address
@@ -44,16 +45,21 @@ class HimalayaOperationsAdapter:
         *,
         mutation: bool = False,
     ) -> Any:
+        if operation == "list_folders":
+            return self._list_folders(deadline)
+        if operation == "move":
+            return self._move(payload, deadline)
         if operation == "list":
             if payload.get("include_identity_evidence") and self.config.backend == "dovecot":
                 return self._dovecot_list(payload, deadline)
             result = self._list(payload, deadline)
+            observed_folder = result.pop("_folder", payload.get("folder", self.config.inbox))
             if payload.get("include_identity_evidence") and self.config.backend == "gmail":
                 result = {**result, "messages": [
                     {**item, "identity_evidence": {
                         "namespace": "gmail-message-v1", "key": item["adapter_id"],
                         "continuity": "native", "backend": "gmail",
-                        "folder": self.config.inbox, "generation": None,
+                        "folder": observed_folder, "generation": None,
                     }} for item in result["messages"]
                 ]}
             return result
@@ -78,9 +84,54 @@ class HimalayaOperationsAdapter:
             return self._move_to_junk(payload, deadline)
         raise PimcampError("unsupported", "The Himalaya operation is unsupported.")
 
+    def _list_folders(self, deadline: float) -> dict[str, Any]:
+        if self.config.backend == "dovecot":
+            return {"folders": DovecotIdentity(self._run_json).folder_entries(deadline)}
+        if self.config.backend != "gmail":
+            raise PimcampError("unsupported", "Folder selection requires a configured backend.")
+        output = self._run_json(["gmail", "labels", "list"], None, deadline)
+        if not isinstance(output, dict) or not isinstance(output.get("labels"), list):
+            raise unavailable("Himalaya returned invalid Gmail labels.")
+        folders = []
+        for label in output["labels"]:
+            if (not isinstance(label, dict) or not isinstance(label.get("id"), str)
+                    or not isinstance(label.get("name"), str)):
+                raise unavailable("Himalaya returned invalid Gmail label metadata.")
+            folders.append({"folder": label["id"], "name": label["name"]})
+        return {"folders": folders}
+
+    def _folder(self, payload: dict[str, Any], deadline: float) -> str:
+        # Default names/aliases retain the original lower account resolution.
+        # Explicit Gmail selectors bypass the shared alias resolver entirely.
+        return payload.get("folder", self.config.inbox)
+
+    def _move(self, payload: dict[str, Any], deadline: float) -> dict[str, str]:
+        destination = payload["destination_folder"]
+        if self.config.backend == "dovecot":
+            return DovecotIdentity(self._run_json).move(
+                payload["adapter_id"], payload["source_folder"], destination, deadline)
+        if self.config.backend != "gmail":
+            raise PimcampError("unsupported", "Moving requires a configured backend.")
+        source = payload["source_folder"]
+        identifier = payload["adapter_id"]
+        labels = self._native_message_labels(identifier, deadline)
+        if source not in labels:
+            if destination in labels:
+                return {"status": "moved"}
+            raise PimcampError("conflict", "The message is no longer in the selected source folder.")
+        if source == destination:
+            return {"status": "moved"}
+        output = self._run_json(
+            ["gmail", "messages", "modify", identifier,
+             "--add-label", destination, "--remove-label", source],
+            None, deadline, mutation=True, folder_move=True)
+        if output != {"message": f"Gmail message `{identifier}` successfully modified"}:
+            raise PimcampError("outcome_unknown", "The Gmail move outcome is unknown.")
+        return {"status": "moved"}
+
     def _dovecot_list(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
         records, more = DovecotIdentity(self._run_json).list_page(
-            self.config.inbox, _page(payload.get("cursor")), payload["limit"], deadline
+            payload.get("folder", self.config.inbox), _page(payload.get("cursor")), payload["limit"], deadline
         )
         messages = [{**record, "received_at": _iso_time(record["received_at"])} for record in records]
         return {"messages": messages, "next_cursor":
@@ -113,14 +164,30 @@ class HimalayaOperationsAdapter:
             raise unavailable("Himalaya returned invalid native message metadata.")
         return output["id"]
 
+    def _native_message_labels(self, key: str, deadline: float) -> set[str]:
+        # ca88bee src/gmail/messages/get.rs serializes label_ids as label-ids
+        # (kebab-case), rather than the Gmail REST resource's labelIds.
+        output = self._run_json(
+            ["gmail", "messages", "get", key, "--format", "metadata"], None, deadline
+        )
+        if not isinstance(output, dict) or output.get("id") != key:
+            raise PimcampError("conflict", "The native message identity did not match.")
+        labels = output.get("label-ids")
+        if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
+            raise unavailable("Himalaya returned invalid native message labels.")
+        return set(labels)
+
     def _list(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
+        if self.config.backend == "gmail" and "folder" in payload:
+            return self._gmail_native_list(payload, deadline)
         page = _page(payload.get("cursor"))
+        folder = self._folder(payload, deadline)
         output = self._run_json(
             [
                 "envelope",
                 "list",
                 "--mailbox",
-                self.config.inbox,
+                folder,
                 "--page",
                 str(page),
                 "--page-size",
@@ -136,7 +203,57 @@ class HimalayaOperationsAdapter:
             raise unavailable("Himalaya returned an unknown envelope-list shape.")
         messages = [_summary(item) for item in envelopes]
         next_cursor = f"page:{page + 1}" if len(messages) == payload["limit"] else None
-        return {"messages": messages, "next_cursor": next_cursor}
+        return {"messages": messages, "next_cursor": next_cursor, "_folder": folder}
+
+    def _gmail_native_ids(self, folder: str, limit: int, token: str | None, deadline: float):
+        args = ["gmail", "messages", "list", "--label", folder, "--max-results", str(limit)]
+        if folder in {"SPAM", "TRASH"}:
+            args.append("--include-spam-trash")
+        if token is not None:
+            args.extend(["--page-token", token])
+        output = self._run_json(args, None, deadline)
+        if not isinstance(output, dict) or not isinstance(output.get("ids"), list):
+            raise unavailable("Himalaya returned invalid Gmail message IDs.")
+        ids = []
+        for item in output["ids"]:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                raise unavailable("Himalaya returned invalid Gmail message ID metadata.")
+            ids.append(item["id"])
+        token = output.get("next_page")
+        if token is not None and not isinstance(token, str):
+            raise unavailable("Himalaya returned an invalid Gmail page token.")
+        return ids, token
+
+    def _gmail_native_summary(self, identifier: str, deadline: float):
+        output = self._run_json(
+            ["gmail", "messages", "get", identifier, "--format", "metadata"], None, deadline)
+        if not isinstance(output, dict) or output.get("id") != identifier:
+            raise unavailable("Himalaya returned invalid Gmail message metadata.")
+        headers, labels = output.get("headers"), output.get("label-ids")
+        if (not isinstance(headers, list) or not isinstance(labels, list)
+                or any(not isinstance(label, str) for label in labels)):
+            raise unavailable("Himalaya returned invalid Gmail summary metadata.")
+        fields = {}
+        for header in headers:
+            if (not isinstance(header, dict) or not isinstance(header.get("name"), str)
+                    or not isinstance(header.get("value"), str)):
+                raise unavailable("Himalaya returned invalid Gmail message headers.")
+            fields.setdefault(header["name"].lower(), header["value"])
+        # Match the shared Gmail backend's envelope_from: first headers,
+        # Date (rather than internal-date), and UNREAD label membership.
+        return {"adapter_id": identifier, "from": _gmail_addresses(fields.get("from", "")),
+                "subject": fields.get("subject", ""), "received_at": _mail_time(fields.get("date")),
+                "unread": "UNREAD" in labels}
+
+    def _gmail_native_list(self, payload: dict[str, Any], deadline: float):
+        limit, folder = payload["limit"], payload["folder"]
+        ids, token = self._gmail_native_ids(folder, limit, payload.get("cursor"), deadline)
+        # Pinned CLI offers individual metadata gets, not batch get. Keep a
+        # modest private fan-out, ordered results and one absolute deadline.
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            messages = list(workers.map(
+                lambda identifier: self._gmail_native_summary(identifier, deadline), ids))
+        return {"messages": messages, "next_cursor": token, "_folder": folder}
 
     def _read(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
         output = self._run_json(
@@ -289,11 +406,14 @@ class HimalayaOperationsAdapter:
         mutation: bool = False,
         missing_is_not_found: bool = False,
         pre_submission_retry_safe: bool = False,
+        folder_move: bool = False,
     ) -> Any:
         command = self._base_command() + args
         try:
             timeout = _remaining(deadline)
         except PimcampError as exc:
+            if folder_move:
+                raise NotSubmittedError("Himalaya did not start the folder move.") from exc
             if pre_submission_retry_safe:
                 raise NotSubmittedError("Himalaya did not start the reply submission.") from exc
             raise _after_attempt(mutation, "Himalaya exceeded its wait bound.") from exc
@@ -334,6 +454,22 @@ class HimalayaOperationsAdapter:
         if self.config.backend is not None:
             command.extend(("--backend", "imap" if self.config.backend == "dovecot" else self.config.backend))
         return command
+
+
+def _gmail_addresses(raw: str):
+    # Preserve pinned GmailBackend.parse_addresses/parse_address summary rules.
+    result = []
+    for part in (value.strip() for value in raw.split(",")):
+        if not part:
+            continue
+        opening = part.rfind("<")
+        ending = part.find(">", opening) if opening >= 0 else -1
+        if ending >= 0:
+            name = part[:opening].strip().strip('"').strip()
+            result.append({"name": name or None, "address": part[opening + 1:ending].strip()})
+        else:
+            result.append({"name": None, "address": part})
+    return result
 
 
 def _page(value: Any) -> int:
