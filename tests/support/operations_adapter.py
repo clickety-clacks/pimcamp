@@ -36,6 +36,11 @@ def main() -> int:
     with calls_path.open("a", encoding="utf-8") as calls:
         calls.write(json.dumps(call, separators=(",", ":")) + "\n")
 
+    if operation in state.get("port_responses", {}):
+        # Deterministic private-port output after consuming and recording the request.
+        sys.stdout.write(state["port_responses"][operation])
+        sys.stdout.flush()
+        return 0
     if operation == "list_folders" and "folders" in state:
         return output({"ok": {"folders": state["folders"]}})
     if operation == "list":
