@@ -384,6 +384,10 @@ class MailV2Case(unittest.TestCase):
             '{"error":{}}\n', '{"error":{"code":"invented"}}\n',
             '{"error":{"code":[]}}\n', '{"error":{"code":"conflict","extra":true}}\n',
             '{"ok":{}}\n', '{"ok":{"status":"other"}}\n',
+            # Contradictory and malformed trailing output after a retryable error.
+            '{"error":{"code":"backend_unavailable"}}\n{"ok":{"status":"moved"}}\n',
+            '{"error":{"code":"backend_unavailable"}}\nnot JSON\n',
+            '{"error":{"code":"conflict"}}\n{"error":{"code":"backend_unavailable"}}\n',
         ]
         for raw in malformed:
             with self.subTest(raw=raw):
@@ -398,7 +402,7 @@ class MailV2Case(unittest.TestCase):
         for code in ("conflict", "not_found", "unsupported", "invalid_request",
                      "permission_denied", "backend_unavailable", "outcome_unknown"):
             with self.subTest(code=code):
-                state["port_responses"] = {"move": json.dumps({"error": {"code": code}}) + "\n"}
+                state["port_responses"] = {"move": json.dumps({"error": {"code": code}}) + "\n \t\n"}
                 self.adapter_state.write_text(json.dumps(state))
                 result = self.invoke("move_account", request)
                 self.assertEqual(code, result["code"])

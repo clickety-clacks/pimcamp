@@ -81,6 +81,7 @@ class CommandOperationsAdapter:
             process.stdout.close()
             raise _after_start_error(mutation)
         normalized_error = False
+        pending_error: PimcampError | None = None
         try:
             value = loads_one(line)
             if operation == "move" and mutation:
@@ -94,11 +95,15 @@ class CommandOperationsAdapter:
                 )
             result = _port_result(value)
         except PimcampError as exc:
-            _kill(process)
-            process.stdout.close()
-            if operation == "move" and mutation and not normalized_error:
-                raise _after_start_error(True) from exc
-            raise
+            if operation == "move" and mutation and normalized_error:
+                # Validate the complete finite response before trusting this error.
+                pending_error = exc
+            else:
+                _kill(process)
+                process.stdout.close()
+                if operation == "move" and mutation:
+                    raise _after_start_error(True) from exc
+                raise
         except Exception as exc:
             _kill(process)
             process.stdout.close()
@@ -116,6 +121,8 @@ class CommandOperationsAdapter:
         process.stdout.close()
         if remainder.strip():
             raise _after_start_error(mutation)
+        if pending_error is not None:
+            raise pending_error
         return result
 
 
