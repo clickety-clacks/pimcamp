@@ -119,11 +119,13 @@ class HimalayaOperationsAdapter:
         if self.config.backend == "dovecot":
             return DovecotIdentity(self._run_json).move(
                 payload["adapter_id"], destination, deadline)
-        source = payload.get("source_folder")
-        if source is None:
-            source = self._folder({}, deadline)
         if self.config.backend != "gmail":
             raise PimcampError("unsupported", "Moving requires a configured backend.")
+        source = payload.get("source_folder")
+        if source is None or source == self.config.inbox:
+            # Source references issued before folder selection stored the
+            # configured default, which can be a display name.
+            source = self._folder({}, deadline)
         identifier = self._native_message_id(payload["adapter_id"], deadline)
         if source == destination:
             return {"status": "moved"}

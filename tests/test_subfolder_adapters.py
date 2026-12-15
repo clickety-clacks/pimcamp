@@ -63,3 +63,24 @@ class SubfolderMoveCase(unittest.TestCase):
         self.assertEqual(adapter._folder({}, 10), "Label_7")
         self.assertEqual(adapter._folder({"folder": "Label_8"}, 10), "Label_8")
         adapter._list_folders.assert_called_once()
+
+    def test_gmail_move_resolves_the_default_name_in_an_existing_source_reference(self):
+        from types import SimpleNamespace
+        from pimcamp.himalaya import HimalayaOperationsAdapter
+
+        adapter = HimalayaOperationsAdapter(SimpleNamespace(backend="gmail", inbox="Projects/Current"))
+        adapter._list_folders = Mock(return_value={"folders": [
+            {"folder": "Label_7", "name": "Projects/Current"},
+        ]})
+        adapter._native_message_id = Mock(return_value="native-id")
+        adapter._run_json = Mock(side_effect=PimcampError("outcome_unknown", "not executed"))
+        with self.assertRaises(PimcampError):
+            adapter.call("move", {
+                "adapter_id": "native-id",
+                "source_folder": "Projects/Current",
+                "destination_folder": "Label_8",
+            }, 10, mutation=True)
+        adapter._run_json.assert_called_once_with(
+            ["gmail", "messages", "modify", "native-id", "--add-label", "Label_8",
+             "--remove-label", "Label_7"], None, 10, mutation=True,
+        )
