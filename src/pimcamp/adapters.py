@@ -47,6 +47,9 @@ class CommandOperationsAdapter:
         assert process.stdin is not None
         assert process.stdout is not None
 
+        if operation == "move" and mutation:
+            return self._move_response(process, payload, deadline)
+
         def write_request() -> None:
             assert process.stdin is not None
             try:
@@ -80,30 +83,13 @@ class CommandOperationsAdapter:
             _kill(process)
             process.stdout.close()
             raise _after_start_error(mutation)
-        normalized_error = False
-        pending_error: PimcampError | None = None
         try:
             value = loads_one(line)
-            if operation == "move" and mutation:
-                # Only a well-formed error proves a normalized failure after submission.
-                normalized_error = (
-                    isinstance(value, dict) and set(value) == {"error"}
-                    and isinstance(value["error"], dict)
-                    and set(value["error"]) == {"code"}
-                    and isinstance(value["error"]["code"], str)
-                    and value["error"]["code"] in ERROR_CODES
-                )
             result = _port_result(value)
-        except PimcampError as exc:
-            if operation == "move" and mutation and normalized_error:
-                # Validate the complete finite response before trusting this error.
-                pending_error = exc
-            else:
-                _kill(process)
-                process.stdout.close()
-                if operation == "move" and mutation:
-                    raise _after_start_error(True) from exc
-                raise
+        except PimcampError:
+            _kill(process)
+            process.stdout.close()
+            raise
         except Exception as exc:
             _kill(process)
             process.stdout.close()
@@ -121,9 +107,47 @@ class CommandOperationsAdapter:
         process.stdout.close()
         if remainder.strip():
             raise _after_start_error(mutation)
-        if pending_error is not None:
-            raise pending_error
         return result
+
+    def _move_response(
+        self, process: subprocess.Popen[bytes], payload: dict[str, Any], deadline: float
+    ) -> Any:
+        try:
+            response, _ = process.communicate(
+                input=dumps_line(payload).encode("utf-8"), timeout=_remaining(deadline)
+            )
+        except (subprocess.TimeoutExpired, OSError, PimcampError) as exc:
+            # The leader may have exited while descendants still hold the pipe.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            raise _after_start_error(True) from exc
+        finally:
+            if process.stdin is not None:
+                process.stdin.close()
+            if process.stdout is not None:
+                process.stdout.close()
+        try:
+            value = loads_one(response)
+        except PimcampError as exc:
+            raise _after_start_error(True) from exc
+        normalized_error = (
+            isinstance(value, dict) and set(value) == {"error"}
+            and isinstance(value["error"], dict) and set(value["error"]) == {"code"}
+            and isinstance(value["error"]["code"], str)
+            and value["error"]["code"] in ERROR_CODES
+        )
+        try:
+            return _port_result(value)
+        except Exception as exc:
+            if normalized_error:
+                raise
+            raise _after_start_error(True) from exc
 
 
 class CommandObservationAdapter:
