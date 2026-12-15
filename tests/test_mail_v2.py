@@ -357,6 +357,45 @@ class MailV2Case(unittest.TestCase):
         self.assertEqual(first["subject"], json.loads(response.body)["source"]["subject"])
         self.assertEqual("moved-moved-source-id-1", self.calls_for("read")[-1]["adapter_id"])
 
+    def test_command_move_deadline_covers_exited_leader_with_open_writer(self) -> None:
+        import signal
+
+        self.write_config(additional_grants=("move_account",))
+        config = json.loads(self.config_path.read_text())
+        config["adapter_wait_seconds"] = 0.3
+        self.config_path.write_text(json.dumps(config))
+        self.write_adapter_state([message("source-id-1")])
+        listed = self.invoke("list_account", {"account_id": "account-a", "limit": 10})
+        source_ref = listed["result"]["messages"][0]["source_ref"]
+        pid_file = self.root / "helper.pid"
+        for response in ('{"ok":{"status":"moved"}}\n',
+                         '{"error":{"code":"backend_unavailable"}}\n'):
+            with self.subTest(response=response):
+                state = json.loads(self.adapter_state.read_text())
+                state.update(behavior={"move": "exited_leader_open_writer"},
+                             port_responses={"move": response}, helper_pid_file=str(pid_file))
+                self.adapter_state.write_text(json.dumps(state))
+                started = time.monotonic()
+                try:
+                    result = self.invoke("move_account", {
+                        "account_id": "account-a", "source_ref": source_ref,
+                        "source_folder": "INBOX", "destination_folder": "Filed",
+                    })
+                    self.assertEqual("outcome_unknown", result["code"])
+                    self.assertFalse(result["retryable"])
+                    self.assertLess(time.monotonic() - started, 2)
+                    # A killed orphan may remain a zombie until the system reaps it.
+                    proc_status = Path(f"/proc/{pid_file.read_text()}/stat")
+                    if proc_status.exists():
+                        self.assertEqual("Z", proc_status.read_text().split()[2])
+                finally:
+                    if pid_file.exists():
+                        try:
+                            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        pid_file.unlink()
+
     def test_command_move_launch_failure_remains_not_submitted(self) -> None:
         from pimcamp.adapters import CommandOperationsAdapter
         from pimcamp.config import AdapterConfig

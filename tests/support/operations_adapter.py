@@ -36,6 +36,15 @@ def main() -> int:
     with calls_path.open("a", encoding="utf-8") as calls:
         calls.write(json.dumps(call, separators=(",", ":")) + "\n")
 
+    if behavior.get(operation) == "exited_leader_open_writer":
+        helper = os.fork()
+        if helper == 0:
+            time.sleep(30)
+            os._exit(0)
+        Path(state["helper_pid_file"]).write_text(str(helper))
+        sys.stdout.write(state["port_responses"][operation])
+        sys.stdout.flush()
+        os._exit(0)
     if operation in state.get("port_responses", {}):
         # Deterministic private-port output after consuming and recording the request.
         sys.stdout.write(state["port_responses"][operation])
