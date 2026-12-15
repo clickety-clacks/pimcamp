@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         if operation == "subscribe_new_mail":
             return _subscribe(config, client_identity, started)
         if operation in V2_CAPABILITIES:
-            if operation in {"list_account", "issue_link"}:
+            if operation in {"list_account", "issue_link", "read_account", "move_account"}:
                 state = State(config.state_path)
             result = AccountMailService(
                 config, state, client_identity, client.account_ids

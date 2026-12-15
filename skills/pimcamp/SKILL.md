@@ -103,7 +103,10 @@ executable. The credential-handling rules above apply unchanged.
 | Invocation | `input` | Result |
 | --- | --- | --- |
 | `pimcamp accounts` | `{}` | `accounts`, each with `account_id` and `label`, limited to this client's configured authorized accounts. |
-| `pimcamp list_account` | `account_id`, `limit` (1–100), optional nonempty `cursor` | `account_id`, `messages` with opaque `source_ref` and summary fields, and `next_cursor`. |
+| `pimcamp list_folders` | `account_id` | `account_id`, `folders` with opaque `folder` selector and display `name`, including subfolders. |
+| `pimcamp read_account` | `account_id`, `source_ref` | `account_id`, `message` with addresses, subject, sent_at and body_parts. |
+| `pimcamp move_account` | `account_id`, `source_ref`, `destination_folder` | `account_id`, `status: moved`; mutates mail. |
+| `pimcamp list_account` | `account_id`, `limit` (1–100), optional nonempty `cursor`, optional `folder` | `account_id`, `messages` with opaque `source_ref` and summary fields, and `next_cursor`. |
 | `pimcamp issue_link` | `account_id`, `source_ref` | `status: linked` with `account_id`, `locator`, `url`, or `status: cannot_link` with `reason` and no URL. |
 
 Send one JSON request on stdin per invocation. These are request templates;
@@ -134,11 +137,21 @@ infer ownership from a sender/recipient address, or fall back to the runtime
 default. If ownership is unclear, resolve it before requesting a link. Preserve
 that account alongside each message's returned `source_ref`; check the listing's
 returned account matches the selection. Follow `next_cursor` with the same
-account and page size when more results are needed, omitting `cursor` on the
+account, folder selection and page size when more results are needed, omitting `cursor` on the
 first request and stopping at null. A bounded scan is not a complete search.
 
-`list_account` lists the selected account's configured collection; it does not
-add arbitrary-folder selection or a search-query input. Carry its actual
+Use `list_folders` for the selected account to discover folder selectors,
+including subfolders. Pass a returned selector unchanged as `list_account.folder`
+to list that folder; omit it for the configured collection. A cursor belongs to
+its account and folder; start again without a cursor when changing folders.
+Use `read_account` with the account and returned `source_ref` to read a message.
+To file mail when authorized, pass that account and source plus a returned folder
+selector as `move_account.destination_folder`. A move is successful only with
+`status: moved` and the expected account. An `outcome_unknown` requires
+reconciliation before retrying; do not blindly repeat the move. Existing private
+viewer links continue to resolve the same message after moving it. These
+operations need their own configured grants; do not widen access yourself.
+Folder creation, deletion, renaming and folder-wide search are not provided. Carry its actual
 `source_ref` through report/search processing. A v1 `message_ref`, lower-tool
 ID, folder UID, RFC Message-ID, subject/date match, or thread link is not a
 `source_ref`. This interface has no public source-import operation. If an
