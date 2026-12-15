@@ -256,7 +256,7 @@ body, .topbar { background: var(--paper); color: var(--ink); }
 .session-bar button, #back-message { min-height: 44px; padding: 0; border: 0; }
 .session-bar button { color: var(--muted); font-weight: 450; }
 #source-subject, #composer-heading { font: normal clamp(2.25rem, 4.7vw, 3.85rem)/1.05 Georgia, "Times New Roman", serif; letter-spacing: -.047em; overflow-wrap: anywhere; text-wrap: balance; }
-.sender { display: flex; align-items: center; gap: .7rem; margin-top: 1.35rem; overflow-wrap: anywhere; }
+.sender { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem; margin-top: 1.35rem; overflow-wrap: anywhere; }
 #sender-mark { display: grid; place-items: center; flex: none; width: 2.2rem; height: 2.2rem; border-radius: 50%; color: var(--mail-accent); background: var(--accent-soft); font-family: Georgia, serif; }
 summary { padding: .7rem 0; min-height: 44px; width: fit-content; }
 #message-details { border-bottom: 1px solid var(--line-strong); padding-bottom: .45rem; }

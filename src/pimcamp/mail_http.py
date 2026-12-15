@@ -172,7 +172,7 @@ class MailHTTPApplication:
                 finally:
                     state.close()
                 return self._json(200, result)
-            if method == "POST" and path == "/mail/api/v2/replies/prepare":
+            if method == "POST" and path in {"/mail/api/v2/replies/prepare", "/mail/api/v2/forwards/prepare"}:
                 self._require_origin(headers)
                 principal, accounts, session = self._mutation_principal(headers)
                 self._require_csrf(headers, session)
@@ -180,7 +180,8 @@ class MailHTTPApplication:
                 state = State(self.config.state_path)
                 try:
                     result = self._service(state, principal, accounts).prepare_reply(
-                        request["locator"], request["body_text"]
+                        request["locator"], request["body_text"],
+                        is_forward=path == "/mail/api/v2/forwards/prepare",
                     )
                 finally:
                     state.close()

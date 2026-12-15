@@ -110,6 +110,7 @@ class State:
                   principal_id TEXT NOT NULL,
                   account_id TEXT NOT NULL,
                   locator TEXT NOT NULL,
+                  is_forward INTEGER NOT NULL DEFAULT 0,
                   request_digest TEXT,
                   state TEXT NOT NULL CHECK (state IN ('prepared', 'pending', 'sent', 'not_submitted', 'unknown')),
                   attempt_id TEXT,
@@ -120,6 +121,13 @@ class State:
                   updated_at REAL NOT NULL
                 )"""
             )
+            if "is_forward" not in {
+                column["name"]
+                for column in self.connection.execute("PRAGMA table_info(mail_reply_operations)")
+            }:
+                self.connection.execute(
+                    "ALTER TABLE mail_reply_operations ADD COLUMN is_forward INTEGER NOT NULL DEFAULT 0"
+                )
             self.connection.execute(
                 "CREATE INDEX IF NOT EXISTS mail_reply_ops_scope ON mail_reply_operations(principal_id, account_id, operation_id)"
             )

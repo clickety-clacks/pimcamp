@@ -141,8 +141,9 @@
         }
         return payload;
       },
-      async prepareReply(locator, bodyText) {
-        const payload = await request("/mail/api/v2/replies/prepare", {
+      async prepareReply(locator, bodyText, kind = "reply") {
+        const route = kind === "forward" ? "forwards" : "replies";
+        const payload = await request(`/mail/api/v2/${route}/prepare`, {
           method: "POST", needsCsrf: true, body: { locator, body_text: String(bodyText ?? "") }
         });
         const reply = payload.reply;

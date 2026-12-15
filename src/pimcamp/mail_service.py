@@ -245,17 +245,22 @@ class AccountMailService:
             "body_parts": _readable_body_parts(message["body_parts"]),
         }
 
-    def prepare_reply(self, locator: str, body_text: str) -> dict[str, Any]:
+    def prepare_reply(
+        self, locator: str, body_text: str, *, is_forward: bool = False
+    ) -> dict[str, Any]:
         record, account = self._authorized_locator(locator)
         adapter_id = self._resolve_locator(account, record["identity_evidence"])
         message = self._service(account).read_adapter_message(adapter_id, inbound_display=True)
-        recipients = message["reply_to"] or message["from"][:1]
-        if not recipients:
-            raise PimcampError("invalid_request", "The source has no valid reply recipient.")
-        recipients = reply_addresses(recipients)
+        recipients = []
+        prefix = "Fwd:" if is_forward else "Re:"
+        if not is_forward:
+            addresses = message["reply_to"] or message["from"][:1]
+            if not addresses:
+                raise PimcampError("invalid_request", "The source has no valid reply recipient.")
+            recipients = reply_addresses(addresses)
         subject = message["subject"]
-        if subject[:3].lower() != "re:":
-            subject = f"Re: {subject}"
+        if not subject.lower().startswith(prefix.lower()):
+            subject = f"{prefix} {subject}"
         selectable = [
             {**item["from"], "provenance": item["provenance"], "validity": item["validity"]}
             for item in account.selectable_from
@@ -263,7 +268,7 @@ class AccountMailService:
         ]
         default_from = selectable[0] if len(selectable) == 1 else None
         operation_id = MailReplyReceipts(self._state()).prepare(
-            self.principal_id, account.account_id, locator
+            self.principal_id, account.account_id, locator, is_forward=is_forward
         )
         return {
             "operation_id": operation_id,
@@ -308,6 +313,9 @@ class AccountMailService:
             or operation["locator"] != value["locator"]
         ):
             raise PimcampError("not_found", "The reply operation is unavailable.")
+        is_forward = operation["is_forward"]
+        if is_forward and not value["to"]:
+            raise PimcampError("invalid_request", "A forward needs a To recipient.")
         digest = hashlib.sha256(canonical_json(value)).hexdigest()
         claim = receipts.claim(
             operation_id,
@@ -337,9 +345,9 @@ class AccountMailService:
                 raise PimcampError("permission_denied", "The source is outside the selected account.")
             adapter_id = self._resolve_locator(account, record["identity_evidence"])
             source = self._service(account).read_adapter_message(adapter_id, inbound_display=True)
-            threading = source["threading"]
+            threading = None if is_forward else source["threading"]
             composition = {
-                "kind": "reply",
+                "kind": "new" if is_forward else "reply",
                 "to": value["to"],
                 "cc": value["cc"],
                 "bcc": value["bcc"],

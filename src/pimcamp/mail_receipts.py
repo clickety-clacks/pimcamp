@@ -23,17 +23,19 @@ class MailReplyReceipts:
         if ensure_schema:
             self.state.ensure_mail_schema()
 
-    def prepare(self, principal_id: str, account_id: str, locator: str) -> str:
+    def prepare(
+        self, principal_id: str, account_id: str, locator: str, *, is_forward: bool = False
+    ) -> str:
         operation_id = str(uuid.uuid4())
         now = time.time()
         try:
             self.state.connection.execute(
                 """INSERT INTO mail_reply_operations(
-                     operation_id, principal_id, account_id, locator,
+                     operation_id, principal_id, account_id, locator, is_forward,
                      request_digest, state, attempt_id, claim_deadline,
                      transport_call_began, result_json, created_at, updated_at
-                   ) VALUES (?, ?, ?, ?, NULL, 'prepared', NULL, NULL, 0, NULL, ?, ?)""",
-                (operation_id, principal_id, account_id, locator, now, now),
+                   ) VALUES (?, ?, ?, ?, ?, NULL, 'prepared', NULL, NULL, 0, NULL, ?, ?)""",
+                (operation_id, principal_id, account_id, locator, is_forward, now, now),
             )
         except sqlite3.Error as exc:
             raise unavailable("Pimcamp reply-operation state is unavailable.") from exc
@@ -42,7 +44,7 @@ class MailReplyReceipts:
     def operation(self, operation_id: str) -> dict[str, Any] | None:
         try:
             row = self.state.connection.execute(
-                """SELECT operation_id, principal_id, account_id, locator
+                """SELECT operation_id, principal_id, account_id, locator, is_forward
                    FROM mail_reply_operations WHERE operation_id = ?""",
                 (operation_id,),
             ).fetchone()

@@ -6,11 +6,11 @@ making them depend on a specific command-line tool, provider, or email
 protocol.
 
 Pimcamp's seven-operation v1 boundary is not a full email app. The additive
-private v2 surface provides a message-specific reader and reply composer; it
+private v2 surface provides a message-specific reader and composer for replies and forwards; it
 does not add a sync engine, search index, or general email automation platform.
 
-The authenticated v2 browser reader and plain-text reply composer use separate
-session, message-read, reply-prepare, explicit-submit, and read-only send-status
+The authenticated v2 browser reader and plain-text composer use separate
+session, message-read, prepare, explicit-submit, and read-only send-status
 routes. Message content is shown as inert text with remote content off. The
 browser surface leaves every `pimcamp.v1` request envelope and operation behavior
 unchanged. Production integration and release acceptance remain pending.
@@ -20,7 +20,7 @@ user actions call `POST /mail/api/session/activity` with the current same-origin
 cookie and CSRF token; background status checks and visibility changes do not
 renew idle time. Sessions expire at 30 minutes idle or 12 hours absolute,
 whichever comes first. Human logout uses `POST /mail/api/session/logout`, hides
-private content, and keeps same-browser reply and send-operation records for
+private content, and keeps same-browser drafts and send-operation records for
 later authorized recovery.
 
 A generic account setup UI is included in this development tree and its installer;
@@ -343,10 +343,15 @@ readable `body_parts`. `POST /mail/api/v2/replies/prepare` accepts
 `{"locator": "…", "body_text": "…"}` and returns `operation_id`, account/source
 context, and a nested `reply` object containing `from_choices`,
 `selected_from`, editable `to`/`cc`/`bcc`, `subject`, and `body_text`.
+`POST /mail/api/v2/forwards/prepare` uses the same shape with an empty recipient
+list and a `Fwd:` subject. The browser prefills readable original-message
+context in the editable forward body. Drafts for each action are saved
+separately. A confirmed submission lets the user start another draft with
+its own operation ID on the same message link.
 `POST /mail/api/v2/replies/{operation_id}/submit` accepts the reviewed
 `account_id`, `locator`, `from` address object, `to`/`cc`/`bcc` address arrays,
-`subject`, and `body_text`. The server re-resolves the source and derives
-threading from it. Session creation requires the configured origin and the
+`subject`, and `body_text`. The server re-resolves the source for both actions and derives
+threading for replies. Session creation requires the configured origin and the
 trusted upstream identity; later POSTs also require the session CSRF token.
 The message GET returns readable text parts; HTML parts are converted to
 text without executing message content or loading remote content. Send status
