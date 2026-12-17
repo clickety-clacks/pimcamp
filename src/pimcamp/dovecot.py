@@ -6,9 +6,10 @@ parsing and hosted-provider continuity still require real lower-adapter evidence
 """
 
 import base64
+from datetime import datetime, timezone
+from email.utils import getaddresses, parsedate_to_datetime
 import json
 import re
-from email.utils import getaddresses
 from typing import Any
 
 from .errors import PimcampError, unavailable
@@ -17,6 +18,64 @@ from .identity import validate_identity_evidence
 
 NAMESPACE = "dovecot-x-guid-v1"
 _PREFIX = "dovecot:"
+_IMAP_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _imap_date(iso_date: str) -> str:
+    year, month, day = (int(part) for part in iso_date.split("-"))
+    return f"{day:02d}-{_IMAP_MONTHS[month - 1]}-{year:04d}"
+
+
+def _imap_search_arg(value: str, *, use_utf8: bool) -> str:
+    if not isinstance(value, str) or not value or any(c in value for c in "\r\n\0"):
+        raise unavailable("The IMAP search term is invalid.")
+    if value.isascii() or not use_utf8:
+        return _quoted(value)
+    encoded = value.encode("utf-8")
+    return f"{{{len(encoded)}+}}\r\n{value}"
+
+
+def _imap_search_query(criteria: dict[str, Any]) -> str:
+    text_fields = [
+        criteria[k] for k in ("query", "from", "to", "subject", "body") if k in criteria
+    ]
+    use_utf8 = any(not item.isascii() for item in text_fields)
+    clauses: list[str] = []
+    if use_utf8:
+        clauses.append("CHARSET UTF-8")
+    mapping = (
+        ("query", "TEXT"),
+        ("from", "FROM"),
+        ("to", "TO"),
+        ("subject", "SUBJECT"),
+        ("body", "BODY"),
+    )
+    for key, keyword in mapping:
+        if key in criteria:
+            clauses.append(f"{keyword} {_imap_search_arg(criteria[key], use_utf8=use_utf8)}")
+    if "after" in criteria:
+        clauses.append(f"SENTSINCE {_imap_date(criteria['after'])}")
+    if "before" in criteria:
+        clauses.append(f"SENTBEFORE {_imap_date(criteria['before'])}")
+    if "unread" in criteria:
+        clauses.append("UNSEEN" if criteria["unread"] else "SEEN")
+    return " ".join(clauses) if clauses else "ALL"
+
+
+def _timestamp(value: Any) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = (
+            parsedate_to_datetime(value)
+            if "," in value
+            else datetime.fromisoformat(value.replace("Z", "+00:00"))
+        )
+        if parsed.tzinfo is None:
+            return None
+        return parsed.astimezone(timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 def _quoted(value: str) -> str:
@@ -115,6 +174,94 @@ class DovecotIdentity:
                 },
             })
         return records, start + limit < len(uids)
+
+    def search_page(
+        self,
+        folder: str | None,
+        criteria: dict[str, Any],
+        sort: str,
+        page: int,
+        limit: int,
+        deadline: float,
+    ):
+        target_folders = [folder] if folder is not None else self.folders(deadline)
+        imap_query = _imap_search_query(criteria)
+        candidates = self.search_many(target_folders, None, deadline, query=imap_query)
+        matched = {box: uids for box, uids in candidates.items() if uids}
+        if not matched:
+            return [], False
+        reverse = sort != "date_asc"
+        start = (page - 1) * limit
+        if len(matched) == 1:
+            only_folder, uids = next(iter(matched.items()))
+            ordered = sorted(uids, key=int, reverse=reverse)
+            selected = ordered[start:start + limit]
+            if not selected:
+                return [], False
+            before = self.fetch_many({only_folder: selected}, None, deadline)[only_folder]
+            summaries = self.envelopes(only_folder, selected, deadline)
+            after = self.fetch_many({only_folder: selected}, None, deadline)[only_folder]
+            if before["generation"] != after["generation"]:
+                raise PimcampError("conflict", "The mailbox generation changed during search.")
+            records = []
+            for uid in selected:
+                first = before["messages"].get(uid)
+                last = after["messages"].get(uid)
+                if first is None or last is None or uid not in summaries:
+                    continue
+                if first["guid"] != last["guid"]:
+                    raise PimcampError("conflict", "The message changed during search.")
+                guid = last["guid"]
+                records.append({
+                    "adapter_id": _handle(only_folder, uid, guid),
+                    "folder": only_folder,
+                    **summaries[uid],
+                    "identity_evidence": {
+                        "namespace": NAMESPACE, "key": guid, "continuity": "native",
+                        "backend": "dovecot", "folder": only_folder, "generation": None,
+                    },
+                })
+            return records, start + limit < len(ordered)
+
+        before_all = self.fetch_many(matched, None, deadline)
+        summaries_all = {
+            box: self.envelopes(box, uids, deadline) for box, uids in matched.items()
+        }
+        after_all = self.fetch_many(matched, None, deadline)
+        dated: list[tuple[float, str, int, dict[str, Any]]] = []
+        undated: list[tuple[str, int, dict[str, Any]]] = []
+        for box, uids in matched.items():
+            before = before_all[box]
+            after = after_all[box]
+            if before["generation"] != after["generation"]:
+                raise PimcampError("conflict", "The mailbox generation changed during search.")
+            summaries = summaries_all[box]
+            for uid in uids:
+                first = before["messages"].get(uid)
+                last = after["messages"].get(uid)
+                if first is None or last is None or uid not in summaries:
+                    continue
+                if first["guid"] != last["guid"]:
+                    raise PimcampError("conflict", "The message changed during search.")
+                guid = last["guid"]
+                record = {
+                    "adapter_id": _handle(box, uid, guid),
+                    "folder": box,
+                    **summaries[uid],
+                    "identity_evidence": {
+                        "namespace": NAMESPACE, "key": guid, "continuity": "native",
+                        "backend": "dovecot", "folder": box, "generation": None,
+                    },
+                }
+                ts = _timestamp(summaries[uid].get("received_at"))
+                if ts is None:
+                    undated.append((box, int(uid), record))
+                else:
+                    dated.append((ts, box, int(uid), record))
+        dated.sort(key=lambda item: (item[0], item[1], item[2]), reverse=reverse)
+        undated.sort(key=lambda item: (item[0], item[1]))
+        all_records = [item[3] for item in dated] + [item[2] for item in undated]
+        return all_records[start:start + limit], start + limit < len(all_records)
 
     def resolve(self, value: Any, deadline: float) -> dict[str, Any]:
         evidence = validate_identity_evidence(value)
@@ -220,11 +367,18 @@ class DovecotIdentity:
     def search(self, folder: str, guid: str | None, deadline: float) -> list[str]:
         return self.search_many([folder], guid, deadline)[folder]
 
-    def search_many(self, folders: list[str], guid: str | None, deadline: float):
-        query = "ALL" if guid is None else "X-GUID " + _quoted(guid)
+    def search_many(
+        self,
+        folders: list[str],
+        guid: str | None,
+        deadline: float,
+        *,
+        query: str | None = None,
+    ):
+        search_expr = query if query is not None else ("ALL" if guid is None else "X-GUID " + _quoted(guid))
         commands = []
         for folder in folders:
-            commands.extend(["EXAMINE " + _quoted(folder), "UID SEARCH " + query])
+            commands.extend(["EXAMINE " + _quoted(folder), "UID SEARCH " + search_expr])
         groups = self._command_groups(commands, deadline)
         result = {}
         for index, folder in enumerate(folders):

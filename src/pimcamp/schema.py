@@ -1,6 +1,6 @@
 """Closed request and public-value validation."""
 
-from datetime import datetime
+from datetime import date, datetime
 import uuid
 from typing import Any
 
@@ -22,6 +22,10 @@ _V2_OPERATIONS = {
     "accounts": (set(), set()),
     "account_info": ({"account_id"}, set()),
     "list_account": ({"account_id", "limit"}, {"cursor", "folder"}),
+    "search_account": (
+        {"account_id", "limit"},
+        {"folder", "cursor", "query", "from", "to", "subject", "body", "after", "before", "unread", "sort"},
+    ),
     "list_folders": ({"account_id"}, set()),
     "read_account": ({"account_id", "source_ref"}, set()),
     "move_account": ({"account_id", "source_ref", "source_folder", "destination_folder"}, set()),
@@ -48,6 +52,24 @@ def _nonempty_string(value: Any) -> str:
     text = _string(value)
     if not text:
         raise invalid()
+    return text
+
+
+def _search_text(value: Any) -> str:
+    text = _nonempty_string(value)
+    if any(char in text for char in "\r\n\0"):
+        raise invalid("A search value contains a forbidden control character.")
+    return text
+
+
+def _iso_date(value: Any) -> str:
+    text = _nonempty_string(value)
+    if len(text) != 10:
+        raise invalid("A search date must use YYYY-MM-DD.")
+    try:
+        date.fromisoformat(text)
+    except ValueError as exc:
+        raise invalid("A search date must use YYYY-MM-DD.") from exc
     return text
 
 
@@ -151,6 +173,34 @@ def validate_v2_input(operation: str, value: dict[str, Any]) -> dict[str, Any]:
             result["cursor"] = _nonempty_string(value["cursor"])
         if "folder" in value:
             result["folder"] = _nonempty_string(value["folder"])
+        return result
+    if operation == "search_account":
+        limit = value["limit"]
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise invalid()
+        result = {
+            "account_id": _nonempty_string(value["account_id"]),
+            "limit": limit,
+        }
+        if "cursor" in value:
+            result["cursor"] = _nonempty_string(value["cursor"])
+        if "folder" in value:
+            result["folder"] = _nonempty_string(value["folder"])
+        for field in ("query", "from", "to", "subject", "body"):
+            if field in value:
+                result[field] = _search_text(value[field])
+        for field in ("after", "before"):
+            if field in value:
+                result[field] = _iso_date(value[field])
+        if "unread" in value:
+            if not isinstance(value["unread"], bool):
+                raise invalid()
+            result["unread"] = value["unread"]
+        if "sort" in value:
+            sort = _string(value["sort"])
+            if sort not in {"date_desc", "date_asc"}:
+                raise invalid()
+            result["sort"] = sort
         return result
     if operation == "move_account":
         return {key: _nonempty_string(value[key]) for key in

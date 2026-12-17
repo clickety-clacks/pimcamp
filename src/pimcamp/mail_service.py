@@ -42,6 +42,8 @@ class AccountMailService:
             return self.account_info(value["account_id"])
         if operation == "list_account":
             return self.list_account(value)
+        if operation == "search_account":
+            return self.search_account(value)
         if operation == "list_folders":
             return self.list_folders(value["account_id"])
         if operation == "read_account":
@@ -102,6 +104,56 @@ class AccountMailService:
         messages = []
         for item in result["messages"]:
             summary, adapter_id, evidence = _summary(item)
+            evidence = _bind_evidence(account, evidence)
+            source_ref = store.store_source(
+                account.account_id,
+                account.operations_fingerprint,
+                adapter_id,
+                evidence,
+            )
+            messages.append({"source_ref": source_ref, **summary})
+        next_cursor = result["next_cursor"]
+        public_cursor = (
+            None
+            if next_cursor is None
+            else state.store_cursor(fingerprint, next_cursor)
+        )
+        return {
+            "account_id": account.account_id,
+            "messages": messages,
+            "next_cursor": public_cursor,
+        }
+
+    def search_account(self, value: dict[str, Any]) -> dict[str, Any]:
+        account = self._account(value["account_id"])
+        state = self._state()
+        state.ensure_mail_schema()
+        service = self._service(account)
+        sort = value.get("sort", "date_desc")
+        search_params: dict[str, Any] = {"sort": sort}
+        for field in ("folder", "query", "from", "to", "subject", "body", "after", "before", "unread"):
+            if field in value:
+                search_params[field] = value[field]
+        fingerprint = _search_scope(account, search_params)
+        adapter_input: dict[str, Any] = {
+            "limit": value["limit"],
+            "include_identity_evidence": True,
+            **search_params,
+        }
+        if "cursor" in value:
+            adapter_input["cursor"] = state.resolve_cursor(fingerprint, value["cursor"])
+        result = service.operations.call("search", adapter_input, service._deadline())
+        if (
+            not isinstance(result, dict)
+            or set(result) != {"messages", "next_cursor"}
+            or not isinstance(result["messages"], list)
+            or (result["next_cursor"] is not None and not isinstance(result["next_cursor"], str))
+        ):
+            raise unavailable("The operations adapter returned an invalid account search.")
+        store = LocatorStore(state, ensure_schema=False)
+        messages = []
+        for item in result["messages"]:
+            summary, adapter_id, evidence = _summary(item, require_folder=True)
             evidence = _bind_evidence(account, evidence)
             source_ref = store.store_source(
                 account.account_id,
@@ -472,6 +524,14 @@ def _account_scope(account: MailAccountConfig, folder: str | None = None) -> str
     return hashlib.sha256(scope).hexdigest()
 
 
+def _search_scope(account: MailAccountConfig, params: dict[str, Any]) -> str:
+    scope = (
+        f"{account.account_id}\0{account.operations_fingerprint}\0search\0".encode("utf-8")
+        + canonical_json(params)
+    )
+    return hashlib.sha256(scope).hexdigest()
+
+
 def _binding_prefix(account: MailAccountConfig) -> str:
     if account.address is None:
         raise PimcampError("unsupported", "The account address is not configured.")
@@ -492,8 +552,12 @@ def _adapter_evidence(account: MailAccountConfig, evidence: dict[str, Any]):
     return {**evidence, "namespace": evidence["namespace"][len(prefix):]}
 
 
-def _summary(value: Any) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
+def _summary(
+    value: Any, *, require_folder: bool = False
+) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
     expected = {"adapter_id", "from", "subject", "received_at", "unread"}
+    if require_folder:
+        expected = expected | {"folder"}
     if not isinstance(value, dict) or not expected.issubset(value) or not set(value).issubset(
         expected | {"identity_evidence"}
     ):
@@ -505,6 +569,7 @@ def _summary(value: Any) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
         or not isinstance(value["from"], list)
         or not isinstance(value["subject"], str)
         or not isinstance(value["unread"], bool)
+        or (require_folder and (not isinstance(value["folder"], str) or not value["folder"]))
     ):
         raise unavailable("The operations adapter returned an invalid message summary.")
     try:
@@ -513,13 +578,16 @@ def _summary(value: Any) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
     except PimcampError as exc:
         raise unavailable("The operations adapter returned an invalid message summary.") from exc
     evidence = validate_identity_evidence(value.get("identity_evidence"))
+    summary: dict[str, Any] = {
+        "from": senders,
+        "subject": value["subject"],
+        "received_at": received_at,
+        "unread": value["unread"],
+    }
+    if require_folder:
+        summary = {"folder": value["folder"], **summary}
     return (
-        {
-            "from": senders,
-            "subject": value["subject"],
-            "received_at": received_at,
-            "unread": value["unread"],
-        },
+        summary,
         adapter_id,
         evidence,
     )

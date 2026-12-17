@@ -148,19 +148,23 @@ Agent link-generation instructions are in [the Pimcamp skill](skills/pimcamp/SKI
 
 The v2 extension is separate from the seven `pimcamp.v1` operations; v1 request
 schemas and results remain unchanged. Its agent operations are `accounts`,
-`account_info`, `list_folders`, `list_account`, `read_account`, `move_account`,
-and `issue_link`. V2 requests use the same
+`account_info`, `list_folders`, `list_account`, `search_account`, `read_account`,
+`move_account`, and `issue_link`. V2 requests use the same
 JSON/stdio boundary with `contract_version: "pimcamp.v2"`. A client needs the
 operation grant and an explicit `account_ids` allowlist. `issue_link` accepts
-an account ID and a Pimcamp source reference returned by `list_account`. It
-returns either a linked account/locator/URL result or `cannot_link` with a
-reason and no URL. It never guesses an identity from a subject, Message-ID, or
-folder UID.
+an account ID and a Pimcamp source reference returned by `list_account` or
+`search_account`. It returns either a linked account/locator/URL result or
+`cannot_link` with a reason and no URL. It never guesses an identity from a
+subject, Message-ID, or folder UID.
 
 The v2 operation inputs are closed objects: `accounts` takes `{}`;
 `account_info` takes `{"account_id": "…"}`; `list_account` takes
-`{"account_id": "…", "limit": 25}` and may include `cursor` and `folder`; and
-`issue_link` takes `{"account_id": "…", "source_ref": "…"}`. A successful
+`{"account_id": "…", "limit": 25}` and may include `cursor` and `folder`;
+`search_account` takes `{"account_id": "…", "limit": 25}` and may include
+`folder`, `cursor`, `query`, `from`, `to`, `subject`, `body`, `after`
+(`YYYY-MM-DD`), `before` (`YYYY-MM-DD`), `unread` (boolean), and `sort`
+(`date_desc` or `date_asc`); and `issue_link` takes
+`{"account_id": "…", "source_ref": "…"}`. A successful
 link result contains `status: "linked"`, `account_id`, `locator`, and an
 absolute URL. A rejected link contains `status: "cannot_link"` and a
 normalized `reason`, with no locator or URL.
@@ -173,6 +177,18 @@ Omitting `folder` preserves the configured
 default collection and existing default cursors. Explicit-folder cursors belong
 to that account and folder; keep both unchanged across pages.
 
+`search_account` searches either one explicit `folder` selector or, when
+`folder` is omitted, all selectable folders for the authorized account. It is
+strictly read-only and leaves message seen state unchanged. It returns
+`account_id`, `messages` (each with `source_ref`, `folder`, `from`, `subject`,
+`received_at`, and `unread`), and `next_cursor`. Cursors are scoped to the
+account and exact search parameters. Returned `source_ref` values feed directly
+into `read_account`, `move_account`, and `issue_link` and preserve stable
+account-scoped identity across moves. On Gmail native backends, search uses
+Gmail's native query and label filtering; on Dovecot/IMAP backends, search uses
+read-only `EXAMINE` / `UID SEARCH` and `imap fetch --envelope --flags` with
+X-GUID verification; on generic Himalaya accounts, search uses `envelope search`.
+
 `read_account` takes `{"account_id":"…","source_ref":"…"}` and returns
 `account_id` and `message` with `from`, `to`, `cc`, `reply_to`, `subject`,
 `sent_at`, and `body_parts`. `move_account` takes those same inputs plus
@@ -184,13 +200,15 @@ unknown sources, changed adapter context, missing evidence, and ambiguous
 identity fail without falling back to a message ID. Existing viewer links keep
 using stable identity across moves. A move is a mail mutation: on
 `outcome_unknown`, reconcile before retrying. Folder creation, deletion,
-renaming, folder-wide search and browser folder navigation are outside this
-extension.
+renaming, and browser folder navigation are outside this extension.
 
 Private command adapters receive `list_folders {}` returning
 `{"folders":[{"folder":"opaque selector","name":"display name"}]}`.
 An explicit selection adds `folder` to the existing private `list` request;
-default requests stay unchanged. Move receives `adapter_id` from stable
+default requests stay unchanged. Private `search` receives `limit`, `sort`,
+`include_identity_evidence`, and any supplied `folder`, `cursor`, and filter
+fields, returning `{"messages":[...],"next_cursor":...}` where each message
+includes `folder`. Move receives `adapter_id` from stable
 identity resolution, explicit `source_folder` and `destination_folder` selectors,
 and returns `{"status":"moved"}`. The source reference supplies stable identity;
 the caller supplies the intended

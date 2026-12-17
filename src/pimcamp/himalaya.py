@@ -47,6 +47,8 @@ class HimalayaOperationsAdapter:
     ) -> Any:
         if operation == "list_folders":
             return self._list_folders(deadline)
+        if operation == "search":
+            return self._search(payload, deadline)
         if operation == "move":
             return self._move(payload, deadline)
         if operation == "list":
@@ -137,6 +139,185 @@ class HimalayaOperationsAdapter:
         return {"messages": messages, "next_cursor":
                 f"page:{_page(payload.get('cursor')) + 1}" if more else None}
 
+    def _search(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
+        if self.config.backend == "dovecot":
+            return self._dovecot_search(payload, deadline)
+        if self.config.backend == "gmail":
+            return self._gmail_native_search(payload, deadline)
+        return self._generic_search(payload, deadline)
+
+    def _dovecot_search(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
+        page = _page(payload.get("cursor"))
+        criteria = {
+            k: payload[k]
+            for k in ("query", "from", "to", "subject", "body", "after", "before", "unread")
+            if k in payload
+        }
+        records, more = DovecotIdentity(self._run_json).search_page(
+            payload.get("folder"),
+            criteria,
+            payload.get("sort", "date_desc"),
+            page,
+            payload["limit"],
+            deadline,
+        )
+        messages = [{**record, "received_at": _iso_time(record["received_at"])} for record in records]
+        return {
+            "messages": messages,
+            "next_cursor": f"page:{page + 1}" if more else None,
+        }
+
+    def _gmail_native_search_ids(
+        self,
+        folder: str | None,
+        query: str | None,
+        limit: int,
+        token: str | None,
+        deadline: float,
+    ) -> tuple[list[str], str | None]:
+        args = ["gmail", "messages", "list", "--max-results", str(limit)]
+        if query:
+            args.extend(["--query", query])
+        if folder is not None:
+            args.extend(["--label", folder])
+            if folder in {"SPAM", "TRASH"}:
+                args.append("--include-spam-trash")
+        if token is not None:
+            args.extend(["--page-token", token])
+        output = self._run_json(args, None, deadline)
+        if not isinstance(output, dict) or not isinstance(output.get("ids"), list):
+            raise unavailable("Himalaya returned invalid Gmail message IDs.")
+        ids = []
+        for item in output["ids"]:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                raise unavailable("Himalaya returned invalid Gmail message ID metadata.")
+            ids.append(item["id"])
+        next_token = output.get("next_page")
+        if next_token is not None and not isinstance(next_token, str):
+            raise unavailable("Himalaya returned an invalid Gmail page token.")
+        return ids, next_token
+
+    def _gmail_native_search(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
+        limit = payload["limit"]
+        folder = payload.get("folder")
+        sort = payload.get("sort", "date_desc")
+        query = _gmail_search_query(payload)
+        if sort == "date_asc":
+            all_ids: list[str] = []
+            seen_tokens: set[str] = set()
+            token: str | None = None
+            while True:
+                batch, token = self._gmail_native_search_ids(folder, query, 500, token, deadline)
+                all_ids.extend(batch)
+                if token is None:
+                    break
+                if token in seen_tokens:
+                    raise unavailable("Himalaya returned a repeating Gmail page token.")
+                seen_tokens.add(token)
+            all_ids.reverse()
+            page = _page(payload.get("cursor"))
+            start = (page - 1) * limit
+            page_ids = all_ids[start:start + limit]
+            next_cursor: str | None = f"page:{page + 1}" if start + limit < len(all_ids) else None
+        else:
+            page_ids, next_cursor = self._gmail_native_search_ids(
+                folder, query, limit, payload.get("cursor"), deadline
+            )
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            messages = list(workers.map(
+                lambda identifier: self._gmail_native_summary(
+                    identifier, deadline, include_folder=True, requested_folder=folder
+                ),
+                page_ids,
+            ))
+        if payload.get("include_identity_evidence"):
+            messages = [
+                {
+                    **item,
+                    "identity_evidence": {
+                        "namespace": "gmail-message-v1",
+                        "key": item["adapter_id"],
+                        "continuity": "native",
+                        "backend": "gmail",
+                        "folder": item["folder"],
+                        "generation": None,
+                    },
+                }
+                for item in messages
+            ]
+        return {"messages": messages, "next_cursor": next_cursor}
+
+    def _generic_search(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
+        page = _page(payload.get("cursor"))
+        limit = payload["limit"]
+        sort = payload.get("sort", "date_desc")
+        query_expr = _himalaya_search_query(payload)
+        if "folder" in payload:
+            folder = payload["folder"]
+            args = [
+                "envelope",
+                "search",
+                "--mailbox",
+                folder,
+                "--page",
+                str(page),
+                "--page-size",
+                str(limit),
+                query_expr,
+            ]
+            output = self._run_json(args, None, deadline)
+            if not isinstance(output, dict) or set(output) != {"envelopes"} or not isinstance(output["envelopes"], list):
+                raise unavailable("Himalaya returned an unknown envelope-search shape.")
+            messages = [{**_summary(item), "folder": folder} for item in output["envelopes"]]
+            next_cursor = f"page:{page + 1}" if len(messages) == limit else None
+            return {"messages": messages, "next_cursor": next_cursor}
+
+        mailboxes_output = self._run_json(["mailbox", "list"], None, deadline)
+        if not isinstance(mailboxes_output, dict) or not isinstance(mailboxes_output.get("mailboxes"), list):
+            raise unavailable("Himalaya returned an unknown mailbox-list shape.")
+        folder_names: list[str] = []
+        for entry in mailboxes_output["mailboxes"]:
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"]:
+                if entry["name"] not in folder_names:
+                    folder_names.append(entry["name"])
+        if not folder_names:
+            raise unavailable("No selectable mailboxes were returned.")
+        collected: list[dict[str, Any]] = []
+        per_folder_size = max(limit * page, 100)
+        any_folder_truncated = False
+        for folder in folder_names:
+            args = [
+                "envelope",
+                "search",
+                "--mailbox",
+                folder,
+                "--page",
+                "1",
+                "--page-size",
+                str(per_folder_size),
+                query_expr,
+            ]
+            output = self._run_json(args, None, deadline)
+            if not isinstance(output, dict) or set(output) != {"envelopes"} or not isinstance(output["envelopes"], list):
+                raise unavailable("Himalaya returned an unknown envelope-search shape.")
+            envelopes = output["envelopes"]
+            if len(envelopes) == per_folder_size:
+                any_folder_truncated = True
+            for item in envelopes:
+                collected.append({**_summary(item), "folder": folder})
+        reverse = sort != "date_asc"
+        dated = [item for item in collected if item["received_at"] is not None]
+        undated = [item for item in collected if item["received_at"] is None]
+        dated.sort(key=lambda item: (item["received_at"], item["folder"], item["adapter_id"]), reverse=reverse)
+        undated.sort(key=lambda item: (item["folder"], item["adapter_id"]))
+        ordered = dated + undated
+        start = (page - 1) * limit
+        has_more = start + limit < len(ordered) or (any_folder_truncated and len(ordered[start:start + limit]) == limit)
+        return {
+            "messages": ordered[start:start + limit],
+            "next_cursor": f"page:{page + 1}" if has_more else None,
+        }
+
     def _resolve_identity(self, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
         if self.config.backend == "dovecot":
             return DovecotIdentity(self._run_json).resolve(payload.get("identity_evidence"), deadline)
@@ -224,7 +405,14 @@ class HimalayaOperationsAdapter:
             raise unavailable("Himalaya returned an invalid Gmail page token.")
         return ids, token
 
-    def _gmail_native_summary(self, identifier: str, deadline: float):
+    def _gmail_native_summary(
+        self,
+        identifier: str,
+        deadline: float,
+        *,
+        include_folder: bool = False,
+        requested_folder: str | None = None,
+    ):
         output = self._run_json(
             ["gmail", "messages", "get", identifier, "--format", "metadata"], None, deadline)
         if not isinstance(output, dict) or output.get("id") != identifier:
@@ -241,9 +429,16 @@ class HimalayaOperationsAdapter:
             fields.setdefault(header["name"].lower(), header["value"])
         # Match the shared Gmail backend's envelope_from: first headers,
         # Date (rather than internal-date), and UNREAD label membership.
-        return {"adapter_id": identifier, "from": _gmail_addresses(fields.get("from", "")),
-                "subject": fields.get("subject", ""), "received_at": _mail_time(fields.get("date")),
-                "unread": "UNREAD" in labels}
+        summary: dict[str, Any] = {
+            "adapter_id": identifier,
+            "from": _gmail_addresses(fields.get("from", "")),
+            "subject": fields.get("subject", ""),
+            "received_at": _mail_time(fields.get("date")),
+            "unread": "UNREAD" in labels,
+        }
+        if include_folder:
+            summary["folder"] = _gmail_native_folder(labels, requested_folder)
+        return summary
 
     def _gmail_native_list(self, payload: dict[str, Any], deadline: float):
         limit, folder = payload["limit"], payload["folder"]
@@ -454,6 +649,87 @@ class HimalayaOperationsAdapter:
         if self.config.backend is not None:
             command.extend(("--backend", "imap" if self.config.backend == "dovecot" else self.config.backend))
         return command
+
+
+_GMAIL_ATTRIBUTE_LABELS = frozenset({
+    "UNREAD",
+    "STARRED",
+    "IMPORTANT",
+    "CATEGORY_PERSONAL",
+    "CATEGORY_SOCIAL",
+    "CATEGORY_PROMOTIONS",
+    "CATEGORY_UPDATES",
+    "CATEGORY_FORUMS",
+})
+
+
+def _gmail_native_folder(labels: list[str], requested_folder: str | None) -> str:
+    if requested_folder is not None:
+        return requested_folder
+    if "INBOX" in labels:
+        return "INBOX"
+    for label in labels:
+        if label and label not in _GMAIL_ATTRIBUTE_LABELS:
+            return label
+    for label in labels:
+        if label:
+            return label
+    return "ALL"
+
+
+def _gmail_quote(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    if any(ch.isspace() or ch in '()"' for ch in value):
+        return f'"{escaped}"'
+    return escaped
+
+
+def _gmail_search_query(payload: dict[str, Any]) -> str | None:
+    parts: list[str] = []
+    if "query" in payload:
+        parts.append(payload["query"])
+    for field in ("from", "to", "subject"):
+        if field in payload:
+            parts.append(f"{field}:{_gmail_quote(payload[field])}")
+    if "body" in payload:
+        parts.append(_gmail_quote(payload["body"]))
+    if "after" in payload:
+        parts.append(f"after:{payload['after'].replace('-', '/')}")
+    if "before" in payload:
+        parts.append(f"before:{payload['before'].replace('-', '/')}")
+    if "unread" in payload:
+        parts.append("is:unread" if payload["unread"] else "is:read")
+    return " ".join(parts) if parts else None
+
+
+def _himalaya_term(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    if any(ch.isspace() or ch in '()"' for ch in value):
+        return f'"{escaped}"'
+    return value
+
+
+def _himalaya_search_query(payload: dict[str, Any]) -> str:
+    clauses: list[str] = []
+    if "query" in payload:
+        term = _himalaya_term(payload["query"])
+        clauses.append(f"(from {term} or to {term} or subject {term} or body {term})")
+    for field in ("from", "to", "subject", "body"):
+        if field in payload:
+            clauses.append(f"{field} {_himalaya_term(payload[field])}")
+    if "after" in payload:
+        day = payload["after"]
+        clauses.append(f"(date {day} or after {day})")
+    if "before" in payload:
+        day = payload["before"]
+        clauses.append(f"(not date {day} and not after {day})")
+    if "unread" in payload:
+        clauses.append("not flag seen" if payload["unread"] else "flag seen")
+    direction = "asc" if payload.get("sort") == "date_asc" else "desc"
+    order_clause = f"order by date {direction}"
+    if clauses:
+        return " and ".join(clauses) + " " + order_clause
+    return order_clause
 
 
 def _gmail_addresses(raw: str):
