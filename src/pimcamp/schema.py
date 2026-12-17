@@ -1,6 +1,7 @@
 """Closed request and public-value validation."""
 
 from datetime import date, datetime
+import re
 import uuid
 from typing import Any
 
@@ -64,7 +65,7 @@ def _search_text(value: Any) -> str:
 
 def _iso_date(value: Any) -> str:
     text = _nonempty_string(value)
-    if len(text) != 10:
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) is None:
         raise invalid("A search date must use YYYY-MM-DD.")
     try:
         date.fromisoformat(text)

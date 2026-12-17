@@ -276,6 +276,7 @@ class SearchAccountCLIEndToEndCase(unittest.TestCase):
             {"account_id": "account-a", "limit": 101},
             {"account_id": "account-a", "limit": True},
             {"account_id": "account-a", "limit": 10, "after": "2026/01/01"},
+            {"account_id": "account-a", "limit": 10, "after": "2026-W01-1"},
             {"account_id": "account-a", "limit": 10, "before": "not-a-date"},
             {"account_id": "account-a", "limit": 10, "sort": "subject_asc"},
             {"account_id": "account-a", "limit": 10, "unread": "yes"},
@@ -325,22 +326,26 @@ class GmailSearchAdapterCase(unittest.TestCase):
             'subject:"Q1 Summary" "exact phrase" after:2026/01/01 before:2026/04/01 is:unread',
             query,
         )
+        # Single-token body filters are always quoted so operators/hyphens stay literal.
+        self.assertEqual('"-foo"', _gmail_search_query({"body": "-foo"}))
+        self.assertEqual('"from:alice"', _gmail_search_query({"body": "from:alice"}))
         self.assertEqual("INBOX", _gmail_native_folder(["UNREAD", "INBOX", "Label_1"], None))
         self.assertEqual("Label_1", _gmail_native_folder(["UNREAD", "STARRED", "Label_1"], None))
         self.assertEqual("Label_7", _gmail_native_folder(["UNREAD", "INBOX"], "Label_7"))
+        self.assertEqual("ALL", _gmail_native_folder(["UNREAD", "STARRED"], None))
         self.assertEqual("ALL", _gmail_native_folder([], None))
 
     def test_gmail_native_search_single_all_folder_and_date_asc_pagination(self) -> None:
         adapter = HimalayaOperationsAdapter(SimpleNamespace(backend="gmail", inbox="INBOX"))
-        # Verify CLI arguments for single-folder SPAM search and all-folder search.
+        # Verify CLI arguments for single-folder SPAM search and leading-hyphen query.
         adapter._run_json = Mock(side_effect=PimcampError("backend_unavailable", "stop at boundary"))
         with self.assertRaises(PimcampError):
-            adapter._gmail_native_search_ids("SPAM", "from:test@example.test", 10, "tok-1", 10)
+            adapter._gmail_native_search_ids("SPAM", "-newsletter from:test@example.test", 10, "tok-1", 10)
         adapter._run_json.assert_called_once_with(
             [
-                "gmail", "messages", "list", "--max-results", "10",
-                "--query", "from:test@example.test",
-                "--label", "SPAM", "--include-spam-trash", "--page-token", "tok-1",
+                "gmail", "messages", "list", "--max-results=10",
+                "--query=-newsletter from:test@example.test",
+                "--label=SPAM", "--include-spam-trash", "--page-token=tok-1",
             ],
             None,
             10,
@@ -349,7 +354,7 @@ class GmailSearchAdapterCase(unittest.TestCase):
         with self.assertRaises(PimcampError):
             adapter._gmail_native_search_ids(None, "invoice", 20, None, 10)
         adapter._run_json.assert_called_once_with(
-            ["gmail", "messages", "list", "--max-results", "20", "--query", "invoice"],
+            ["gmail", "messages", "list", "--max-results=20", "--query=invoice"],
             None,
             10,
         )
@@ -440,7 +445,8 @@ class DovecotSearchEndToEndCase(unittest.TestCase):
                 "11": _raw("g-inbox-2", "Hello", "Wed, 11 Mar 2026 12:00:00 +0000", "Unrelated note", unread=True),
             },
             "Archive": {
-                "5": _raw("g-arch-1", "Invoice January", "Thu, 15 Jan 2026 09:00:00 +0000", "January invoice body", unread=False),
+                # Higher UID has OLDER date (e.g. moved/appended later) and omits weekday comma.
+                "50": _raw("g-arch-1", "Invoice January", "15 Jan 2026 09:00:00 +0000", "January invoice body", unread=False),
                 "8": _raw("g-arch-2", "Invoice May", "Fri, 01 May 2026 15:00:00 +0000", "May invoice body", unread=True),
             },
         }
@@ -582,12 +588,33 @@ class DovecotSearchEndToEndCase(unittest.TestCase):
         # Seen state still untouched!
         self.assertTrue(self.mailboxes["Archive"]["99"]["unread"])
 
+    def test_dovecot_single_folder_sorts_by_date_not_uid(self) -> None:
+        svc = self.service()
+        # In Archive, UID 50 is January (older) and UID 8 is May (newer).
+        desc = svc.search_account({
+            "account_id": "dovecot-a",
+            "folder": "Archive",
+            "query": "invoice",
+            "sort": "date_desc",
+            "limit": 10,
+        })
+        self.assertEqual(["Invoice May", "Invoice January"], [m["subject"] for m in desc["messages"]])
+        asc = svc.search_account({
+            "account_id": "dovecot-a",
+            "folder": "Archive",
+            "query": "invoice",
+            "sort": "date_asc",
+            "limit": 10,
+        })
+        self.assertEqual(["Invoice January", "Invoice May"], [m["subject"] for m in asc["messages"]])
+
 
 class GenericHimalayaSearchCase(unittest.TestCase):
     def test_himalaya_query_builder_and_single_folder_dispatch(self) -> None:
         expr = _himalaya_search_query({
             "query": "invoice",
             "from": "Alice Smith",
+            "subject": '(Q1) "Report" \\path',
             "after": "2026-01-01",
             "before": "2026-06-01",
             "unread": True,
@@ -595,7 +622,8 @@ class GenericHimalayaSearchCase(unittest.TestCase):
         })
         self.assertEqual(
             '(from invoice or to invoice or subject invoice or body invoice) '
-            'and from "Alice Smith" '
+            'and from Alice\\ Smith '
+            'and subject \\(Q1\\)\\ "Report"\\ \\\\path '
             'and (date 2026-01-01 or after 2026-01-01) '
             'and (not date 2026-06-01 and not after 2026-06-01) '
             'and not flag seen order by date asc',
@@ -611,13 +639,33 @@ class GenericHimalayaSearchCase(unittest.TestCase):
             )
         adapter._run_json.assert_called_once_with(
             [
-                "envelope", "search", "--mailbox", "INBOX",
-                "--page", "1", "--page-size", "5",
+                "envelope", "search", "--mailbox=INBOX",
+                "--page", "1", "--page-size", "5", "--",
                 "subject receipt order by date desc",
             ],
             None,
             unittest.mock.ANY,
         )
+
+    def test_generic_all_folder_uses_mailbox_id_selector(self) -> None:
+        adapter = HimalayaOperationsAdapter(SimpleNamespace(backend=None, inbox="INBOX"))
+        calls: list[list[str]] = []
+
+        def fake_run(args, input_bytes, deadline, **kwargs):
+            calls.append(args)
+            if args == ["mailbox", "list"]:
+                return {
+                    "mailboxes": [
+                        {"id": "INBOX", "name": "INBOX"},
+                        {"id": "Archive/2026", "name": "2026"},
+                    ]
+                }
+            return {"envelopes": []}
+
+        adapter._run_json = fake_run
+        result = adapter.call("search", {"query": "invoice", "limit": 10}, time.monotonic() + 5)
+        self.assertEqual({"messages": [], "next_cursor": None}, result)
+        self.assertEqual("--mailbox=Archive/2026", calls[2][2])
 
 
 if __name__ == "__main__":

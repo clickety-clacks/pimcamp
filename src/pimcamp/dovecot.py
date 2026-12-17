@@ -65,17 +65,17 @@ def _imap_search_query(criteria: dict[str, Any]) -> str:
 def _timestamp(value: Any) -> float | None:
     if not isinstance(value, str) or not value:
         return None
+    parsed: datetime | None = None
     try:
-        parsed = (
-            parsedate_to_datetime(value)
-            if "," in value
-            else datetime.fromisoformat(value.replace("Z", "+00:00"))
-        )
-        if parsed.tzinfo is None:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            parsed = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
             return None
-        return parsed.astimezone(timezone.utc).timestamp()
-    except (TypeError, ValueError):
+    if parsed is None or parsed.tzinfo is None:
         return None
+    return parsed.astimezone(timezone.utc).timestamp()
 
 
 def _quoted(value: str) -> str:
@@ -192,37 +192,6 @@ class DovecotIdentity:
             return [], False
         reverse = sort != "date_asc"
         start = (page - 1) * limit
-        if len(matched) == 1:
-            only_folder, uids = next(iter(matched.items()))
-            ordered = sorted(uids, key=int, reverse=reverse)
-            selected = ordered[start:start + limit]
-            if not selected:
-                return [], False
-            before = self.fetch_many({only_folder: selected}, None, deadline)[only_folder]
-            summaries = self.envelopes(only_folder, selected, deadline)
-            after = self.fetch_many({only_folder: selected}, None, deadline)[only_folder]
-            if before["generation"] != after["generation"]:
-                raise PimcampError("conflict", "The mailbox generation changed during search.")
-            records = []
-            for uid in selected:
-                first = before["messages"].get(uid)
-                last = after["messages"].get(uid)
-                if first is None or last is None or uid not in summaries:
-                    continue
-                if first["guid"] != last["guid"]:
-                    raise PimcampError("conflict", "The message changed during search.")
-                guid = last["guid"]
-                records.append({
-                    "adapter_id": _handle(only_folder, uid, guid),
-                    "folder": only_folder,
-                    **summaries[uid],
-                    "identity_evidence": {
-                        "namespace": NAMESPACE, "key": guid, "continuity": "native",
-                        "backend": "dovecot", "folder": only_folder, "generation": None,
-                    },
-                })
-            return records, start + limit < len(ordered)
-
         before_all = self.fetch_many(matched, None, deadline)
         summaries_all = {
             box: self.envelopes(box, uids, deadline) for box, uids in matched.items()

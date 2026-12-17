@@ -175,15 +175,15 @@ class HimalayaOperationsAdapter:
         token: str | None,
         deadline: float,
     ) -> tuple[list[str], str | None]:
-        args = ["gmail", "messages", "list", "--max-results", str(limit)]
+        args = ["gmail", "messages", "list", f"--max-results={limit}"]
         if query:
-            args.extend(["--query", query])
+            args.append(f"--query={query}")
         if folder is not None:
-            args.extend(["--label", folder])
+            args.append(f"--label={folder}")
             if folder in {"SPAM", "TRASH"}:
                 args.append("--include-spam-trash")
         if token is not None:
-            args.extend(["--page-token", token])
+            args.append(f"--page-token={token}")
         output = self._run_json(args, None, deadline)
         if not isinstance(output, dict) or not isinstance(output.get("ids"), list):
             raise unavailable("Himalaya returned invalid Gmail message IDs.")
@@ -257,12 +257,12 @@ class HimalayaOperationsAdapter:
             args = [
                 "envelope",
                 "search",
-                "--mailbox",
-                folder,
+                f"--mailbox={folder}",
                 "--page",
                 str(page),
                 "--page-size",
                 str(limit),
+                "--",
                 query_expr,
             ]
             output = self._run_json(args, None, deadline)
@@ -275,26 +275,35 @@ class HimalayaOperationsAdapter:
         mailboxes_output = self._run_json(["mailbox", "list"], None, deadline)
         if not isinstance(mailboxes_output, dict) or not isinstance(mailboxes_output.get("mailboxes"), list):
             raise unavailable("Himalaya returned an unknown mailbox-list shape.")
-        folder_names: list[str] = []
+        folder_entries: list[tuple[str, str]] = []
+        seen_selectors: set[str] = set()
         for entry in mailboxes_output["mailboxes"]:
-            if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"]:
-                if entry["name"] not in folder_names:
-                    folder_names.append(entry["name"])
-        if not folder_names:
+            if not isinstance(entry, dict):
+                raise unavailable("Himalaya returned an invalid mailbox entry.")
+            selector = entry.get("id")
+            name = entry.get("name")
+            if not isinstance(selector, str) or not selector or not isinstance(name, str) or not name:
+                raise unavailable("Himalaya returned an invalid mailbox entry.")
+            if selector in seen_selectors:
+                continue
+            seen_selectors.add(selector)
+            public_folder = name if selector.startswith("/") else selector
+            folder_entries.append((selector, public_folder))
+        if not folder_entries:
             raise unavailable("No selectable mailboxes were returned.")
         collected: list[dict[str, Any]] = []
         per_folder_size = max(limit * page, 100)
         any_folder_truncated = False
-        for folder in folder_names:
+        for selector, public_folder in folder_entries:
             args = [
                 "envelope",
                 "search",
-                "--mailbox",
-                folder,
+                f"--mailbox={selector}",
                 "--page",
                 "1",
                 "--page-size",
                 str(per_folder_size),
+                "--",
                 query_expr,
             ]
             output = self._run_json(args, None, deadline)
@@ -304,7 +313,7 @@ class HimalayaOperationsAdapter:
             if len(envelopes) == per_folder_size:
                 any_folder_truncated = True
             for item in envelopes:
-                collected.append({**_summary(item), "folder": folder})
+                collected.append({**_summary(item), "folder": public_folder})
         reverse = sort != "date_asc"
         dated = [item for item in collected if item["received_at"] is not None]
         undated = [item for item in collected if item["received_at"] is None]
@@ -671,15 +680,12 @@ def _gmail_native_folder(labels: list[str], requested_folder: str | None) -> str
     for label in labels:
         if label and label not in _GMAIL_ATTRIBUTE_LABELS:
             return label
-    for label in labels:
-        if label:
-            return label
     return "ALL"
 
 
-def _gmail_quote(value: str) -> str:
+def _gmail_quote(value: str, *, always: bool = False) -> str:
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    if any(ch.isspace() or ch in '()"' for ch in value):
+    if always or any(ch.isspace() or ch in '()"' for ch in value):
         return f'"{escaped}"'
     return escaped
 
@@ -692,7 +698,7 @@ def _gmail_search_query(payload: dict[str, Any]) -> str | None:
         if field in payload:
             parts.append(f"{field}:{_gmail_quote(payload[field])}")
     if "body" in payload:
-        parts.append(_gmail_quote(payload["body"]))
+        parts.append(_gmail_quote(payload["body"], always=True))
     if "after" in payload:
         parts.append(f"after:{payload['after'].replace('-', '/')}")
     if "before" in payload:
@@ -703,10 +709,9 @@ def _gmail_search_query(payload: dict[str, Any]) -> str | None:
 
 
 def _himalaya_term(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    if any(ch.isspace() or ch in '()"' for ch in value):
-        return f'"{escaped}"'
-    return value
+    # Himalaya 2.1's envelope search DSL uses backslash escapes only for \, space, (, and ).
+    # Surrounding double quotes are treated as literal characters.
+    return "".join("\\" + ch if ch in ("\\", " ", "(", ")") else ch for ch in value)
 
 
 def _himalaya_search_query(payload: dict[str, Any]) -> str:
