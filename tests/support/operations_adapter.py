@@ -92,6 +92,77 @@ def main() -> int:
             output(value)
             hang()
         return output(value)
+    if operation == "search":
+        if behavior.get("search") == "private_violation":
+            return output({"private": state["private_operations_sentinel"]})
+        cursor = request.get("cursor")
+        try:
+            offset = 0 if cursor is None else int(cursor.removeprefix("page:"))
+        except ValueError:
+            return output({"error": {"code": "invalid_request"}})
+        limit = request["limit"]
+        folder = request.get("folder")
+        collection = list(state["messages"])
+        if folder is not None:
+            collection = [
+                message for message in collection
+                if (message.get("folder") or message.get("identity_evidence", {}).get("folder", "INBOX")) == folder
+            ]
+        def _matches(message: dict) -> bool:
+            sender_text = " ".join(
+                f"{item.get('name') or ''} {item.get('address') or ''}" for item in message.get("from", [])
+            ).lower()
+            to_text = " ".join(
+                f"{item.get('name') or ''} {item.get('address') or ''}" for item in message.get("to", [])
+            ).lower()
+            subject_text = str(message.get("subject", "")).lower()
+            body_text = " ".join(
+                str(part.get("content_utf8", "")) for part in message.get("body_parts", [])
+            ).lower()
+            if "query" in request:
+                q = request["query"].lower()
+                if q not in f"{sender_text} {to_text} {subject_text} {body_text}":
+                    return False
+            if "from" in request and request["from"].lower() not in sender_text:
+                return False
+            if "to" in request and request["to"].lower() not in to_text:
+                return False
+            if "subject" in request and request["subject"].lower() not in subject_text:
+                return False
+            if "body" in request and request["body"].lower() not in body_text:
+                return False
+            received_day = str(message.get("received_at") or "")[:10]
+            if "after" in request and (not received_day or received_day < request["after"]):
+                return False
+            if "before" in request and (not received_day or received_day >= request["before"]):
+                return False
+            if "unread" in request and bool(message.get("unread")) is not request["unread"]:
+                return False
+            return True
+        matched = [message for message in collection if _matches(message)]
+        reverse = request.get("sort", "date_desc") != "date_asc"
+        dated = [m for m in matched if m.get("received_at") is not None]
+        undated = [m for m in matched if m.get("received_at") is None]
+        dated.sort(key=lambda m: (m["received_at"], m["adapter_id"]), reverse=reverse)
+        ordered = dated + undated
+        page_items = ordered[offset : offset + limit]
+        summaries = []
+        for message in page_items:
+            item_folder = message.get("folder") or message.get("identity_evidence", {}).get("folder", "INBOX")
+            summary = {
+                "adapter_id": message["adapter_id"],
+                "folder": item_folder,
+                "from": message["from"],
+                "subject": message["subject"],
+                "received_at": message["received_at"],
+                "unread": message["unread"],
+            }
+            if request.get("include_identity_evidence") and "identity_evidence" in message:
+                summary["identity_evidence"] = message["identity_evidence"]
+            summaries.append(summary)
+        next_offset = offset + len(page_items)
+        next_cursor = f"page:{next_offset}" if next_offset < len(ordered) else None
+        return output({"ok": {"messages": summaries, "next_cursor": next_cursor}})
     if operation == "resolve_identity":
         evidence = request["identity_evidence"]
         matches = [
