@@ -244,6 +244,9 @@ evidence. Requests are not access-logged. Sessions are process-local and volatil
 config/grant/address changes require a runner restart, then browser renewal.
 The runner supplies no SMTP status reconciler: uncertain sends stay unknown.
 
+The v1 `list` and `read` results omit display-only addresses. An address
+array can be empty even when the original message contains a header.
+
 Incoming v2 address metadata is display data. Malformed incoming addresses or
 control characters in display names remain listable and readable, with sanitized
 display text and `sendable: false` on the affected address. The reader marks them

@@ -85,31 +85,31 @@ class Service:
         )
         return {
             "message_ref": message_ref,
-            "from": [_adapter_address(item) for item in value["from"]],
+            "from": _v1_display_addresses([display_address(item) for item in value["from"]]),
             "subject": value["subject"],
             "received_at": _adapter_time(value["received_at"]),
             "unread": value["unread"],
         }
 
     def read_message(self, message_ref: str) -> dict[str, Any]:
-        value = self._read_internal(message_ref)
+        value = self._read_internal(message_ref, inbound_display=True)
         return {
             "message_ref": message_ref,
-            "from": value["from"],
-            "to": value["to"],
-            "cc": value["cc"],
+            "from": _v1_display_addresses(value["from"]),
+            "to": _v1_display_addresses(value["to"]),
+            "cc": _v1_display_addresses(value["cc"]),
             "subject": value["subject"],
             "sent_at": value["sent_at"],
             "body_parts": value["body_parts"],
         }
 
     def _read_internal(
-        self, message_ref: str, deadline: float | None = None
+        self, message_ref: str, deadline: float | None = None, *, inbound_display: bool = False
     ) -> dict[str, Any]:
         adapter_id = self._state().resolve_message_ref(
             self.config.operations_fingerprint, message_ref
         )
-        return self.read_adapter_message(adapter_id, deadline)
+        return self.read_adapter_message(adapter_id, deadline, inbound_display=inbound_display)
 
     def read_adapter_message(
         self, adapter_id: str, deadline: float | None = None, *, inbound_display: bool = False
@@ -310,6 +310,11 @@ class Service:
         if self.state is None:
             raise unavailable("Pimcamp private state is unavailable.")
         return self.state
+
+
+def _v1_display_addresses(values: list[dict[str, Any]]) -> list[dict[str, str | None]]:
+    # The v1 address shape has no representation for display-only addresses.
+    return [value for value in values if value.get("sendable") is not False]
 
 
 def _adapter_address(value: Any) -> dict[str, str | None]:
