@@ -87,6 +87,26 @@ _COMMIT = re.compile(r"^[0-9a-f]{40}$")
 _HUMAN_RETURN_WINDOW_SECONDS = 600
 
 
+def _expected_himalaya_reads(records: list[dict[str, Any]]) -> bool:
+    calls_seen: Counter[str] = Counter()
+    reads: Counter[tuple[str, int] | None] = Counter()
+    current = None
+    for item in records:
+        operation = str(item.get("operation"))
+        if item["kind"] == "client_call_start" and operation != "subscribe_new_mail":
+            calls_seen[operation] += 1
+            current = (operation, calls_seen[operation])
+        elif item["kind"] == "client_call_end" and current and operation == current[0]:
+            current = None
+        elif (
+            item["kind"] == "lower_adapter_call_start"
+            and item.get("adapter") == "himalaya"
+            and operation == "read"
+        ):
+            reads[current] += 1
+    return reads == Counter({("read", 1): 1, ("reply", 1): 1, ("send", 2): 1})
+
+
 def _canonical(value: Any) -> bytes:
     return json.dumps(
         value, ensure_ascii=False, separators=(",", ":"), sort_keys=True
@@ -357,7 +377,7 @@ class EvidenceRecorder:
         if outcome == "passed" and (
             lower_counts["himalaya"].get("send", 0) != 2
             or lower_counts["himalaya"].get("list", 0) < 1
-            or lower_counts["himalaya"].get("read", 0) != 1
+            or not _expected_himalaya_reads(records)
             or lower_counts["himalaya"].get("move_to_junk", 0) != 1
             or lower_counts["carillon"].get("watch", 0) != 1
         ):
