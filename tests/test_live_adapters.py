@@ -76,6 +76,12 @@ def _human_return_subject_matches(subject: object, token: str) -> bool:
     )
 
 
+def _delivery_subject_matches(subject: object, token: str, *, self_addressed: bool) -> bool:
+    if self_addressed:
+        return subject == token
+    return isinstance(subject, str) and token in subject
+
+
 def _body_contains_token(body_parts: object, token: str) -> bool:
     return isinstance(body_parts, list) and any(
         isinstance(part, dict)
@@ -137,6 +143,7 @@ class RealAdapterJourney(unittest.TestCase):
             if isinstance(selected_sender, dict)
             else ""
         )
+        self.self_addressed = self.recipient.casefold() == self.selected_sender.casefold()
         if self.human_return_mode:
             self.assertTrue(
                 self.selected_sender,
@@ -375,7 +382,13 @@ class RealAdapterJourney(unittest.TestCase):
             self.message_filed = True
 
             remaining = self._all_summaries(deadline)
-            self.assertFalse(any(token in item["subject"] for item in remaining))
+            self.assertFalse(
+                any(
+                    _delivery_subject_matches(item["subject"], token, self_addressed=self.self_addressed)
+                    for item in remaining
+                ),
+                "the filed test message is still listed",
+            )
             self.subject_absent_after_filing = True
             if self.human_return_mode:
                 assert self.evidence is not None
@@ -609,8 +622,9 @@ class RealAdapterJourney(unittest.TestCase):
                     if (
                         _human_return_subject_matches(item.get("subject"), token)
                         if self.human_return_mode
-                        else isinstance(item.get("subject"), str)
-                        and token in item["subject"]
+                        else _delivery_subject_matches(
+                            item.get("subject"), token, self_addressed=self.self_addressed
+                        )
                     )
                 ),
                 None,
