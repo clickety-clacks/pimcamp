@@ -257,8 +257,8 @@ class BoundaryCase(unittest.TestCase):
 
     def test_v1_list_and_read_keep_mail_with_nonsendable_address_metadata(self) -> None:
         first = message("lower-id-1", "Original body")
-        valid_from = first["from"].copy()
-        first["from"].insert(0, {"name": "Group label", "address": "not a mailbox"})
+        valid_from = [{"name": "Author\tName", "address": "author@example.test"}]
+        first["from"] = [{"name": "Group label", "address": "not a mailbox"}, *valid_from]
         first["cc"] = [{"name": None, "address": "local-only"}]
         second = message("lower-id-2", "Next body")
         self.write_adapter_state([first, second])
