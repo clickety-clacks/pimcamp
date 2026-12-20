@@ -12,6 +12,7 @@ import unittest
 
 from tests.support.live_evidence import (
     EvidenceRecorder,
+    _expected_himalaya_reads,
     human_return_provenance_matches,
     observed_version,
     redact_command,
@@ -26,6 +27,19 @@ from tests.support.live_timing import (
 
 
 class LiveEvidenceTests(unittest.TestCase):
+    def test_acceptance_reads_belong_to_read_reply_and_reply_submission(self) -> None:
+        read = {"kind": "lower_adapter_call_start", "operation": "read", "adapter": "himalaya"}
+        records = []
+        for operation in ("send", "read", "reply", "send"):
+            records.append({"kind": "client_call_start", "operation": operation})
+            if len(records) > 1:
+                records.append(read)
+            records.append({"kind": "client_call_end", "operation": operation})
+
+        self.assertTrue(_expected_himalaya_reads(records))
+        self.assertFalse(_expected_himalaya_reads(records[:-2] + records[-1:]))
+        self.assertFalse(_expected_himalaya_reads([records[0], read, *records[1:-2], records[-1]]))
+
     def test_synthetic_enter_elapsed_requires_final_list_within_600_seconds(
         self,
     ) -> None:
