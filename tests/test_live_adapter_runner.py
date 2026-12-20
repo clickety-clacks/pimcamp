@@ -17,6 +17,13 @@ CLIENT_SECRET = "synthetic-live-client-secret-sentinel"
 
 
 class LiveAdapterRunnerTests(unittest.TestCase):
+    def test_self_addressed_delivery_is_distinct_from_its_reply(self) -> None:
+        token = "pimcamp-live-synthetic-token"
+        self.assertTrue(live_adapters._delivery_subject_matches(token, token, self_addressed=True))
+        reply = f"Re: {token}"
+        self.assertFalse(live_adapters._delivery_subject_matches(reply, token, self_addressed=True))
+        self.assertTrue(live_adapters._delivery_subject_matches(reply, token, self_addressed=False))
+
     def test_ordinary_reply_uses_token_substrings_in_re_subject_and_body(self) -> None:
         token = "pimcamp-live-synthetic-token"
 
