@@ -255,6 +255,30 @@ class BoundaryCase(unittest.TestCase):
         absent = self.invoke("read", {"message_ref": message_ref})
         self.assertEqual("not_found", self.value(absent)["code"])
 
+    def test_v1_list_and_read_keep_mail_with_nonsendable_address_metadata(self) -> None:
+        first = message("lower-id-1", "Original body")
+        valid_from = [{"name": "Author\tName", "address": "author@example.test"}]
+        first["from"] = [{"name": "Group label", "address": "not a mailbox"}, *valid_from]
+        first["cc"] = [{"name": None, "address": "local-only"}]
+        second = message("lower-id-2", "Next body")
+        self.write_adapter_state([first, second])
+
+        listed = self.value(self.invoke("list", {"limit": 1}))["result"]
+        summary = listed["messages"][0]
+        self.assertEqual(valid_from, summary["from"])
+        ref = {"message_ref": summary["message_ref"]}
+        read = self.value(self.invoke("read", ref))["result"]
+        self.assertEqual(valid_from, read["from"])
+        self.assertEqual(first["to"], read["to"])
+        self.assertEqual([], read["cc"])
+        self.assertEqual(first["body_parts"], read["body_parts"])
+
+        next_page = self.value(self.invoke("list", {"limit": 1, "cursor": listed["next_cursor"]}))
+        self.assertNotEqual(summary["message_ref"], next_page["result"]["messages"][0]["message_ref"])
+        reply = self.invoke("reply", {**ref, "body_text": "Acknowledged"})
+        self.assertEqual("backend_unavailable", self.value(reply)["code"])
+        self.assertEqual([], self.calls_for("send"))
+
     def test_compose_is_pure_and_rejects_empty_recipients(self) -> None:
         composed = self.invoke("compose", composition_input())
         self.assertEqual(0, composed.returncode, composed.stderr)

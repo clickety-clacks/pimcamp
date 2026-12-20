@@ -7,7 +7,7 @@ from typing import Any
 from .adapters import CommandOperationsAdapter
 from .config import Config
 from .errors import PimcampError, unavailable
-from .incoming import display_address
+from .incoming import display_address, v1_addresses
 from .jsonio import canonical_json
 from .receipts import Mutation, ReceiptStore, replay
 from .schema import validate_public_address, validate_rfc3339_utc
@@ -85,14 +85,14 @@ class Service:
         )
         return {
             "message_ref": message_ref,
-            "from": [_adapter_address(item) for item in value["from"]],
+            "from": v1_addresses(value["from"]),
             "subject": value["subject"],
             "received_at": _adapter_time(value["received_at"]),
             "unread": value["unread"],
         }
 
     def read_message(self, message_ref: str) -> dict[str, Any]:
-        value = self._read_internal(message_ref)
+        value = self._read_internal(message_ref, inbound_v1=True)
         return {
             "message_ref": message_ref,
             "from": value["from"],
@@ -104,15 +104,16 @@ class Service:
         }
 
     def _read_internal(
-        self, message_ref: str, deadline: float | None = None
+        self, message_ref: str, deadline: float | None = None, *, inbound_v1: bool = False
     ) -> dict[str, Any]:
         adapter_id = self._state().resolve_message_ref(
             self.config.operations_fingerprint, message_ref
         )
-        return self.read_adapter_message(adapter_id, deadline)
+        return self.read_adapter_message(adapter_id, deadline, inbound_v1=inbound_v1)
 
     def read_adapter_message(
-        self, adapter_id: str, deadline: float | None = None, *, inbound_display: bool = False
+        self, adapter_id: str, deadline: float | None = None, *,
+        inbound_display: bool = False, inbound_v1: bool = False,
     ) -> dict[str, Any]:
         result = self.operations.call(
             "read", {"adapter_id": adapter_id}, deadline or self._deadline()
@@ -131,8 +132,11 @@ class Service:
         for field in ("from", "to", "cc", "reply_to"):
             if not isinstance(result[field], list):
                 raise unavailable("The operations adapter returned an invalid message.")
-            normalize = display_address if inbound_display else _adapter_address
-            result[field] = [normalize(item) for item in result[field]]
+            if inbound_v1:
+                result[field] = v1_addresses(result[field])
+            else:
+                normalize = display_address if inbound_display else _adapter_address
+                result[field] = [normalize(item) for item in result[field]]
         if not isinstance(result["subject"], str) or not isinstance(result["threading"], dict):
             raise unavailable("The operations adapter returned an invalid message.")
         result["sent_at"] = _adapter_time(result["sent_at"])

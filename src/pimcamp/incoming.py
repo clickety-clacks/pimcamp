@@ -6,13 +6,29 @@ from .errors import PimcampError, unavailable
 from .schema import validate_public_address
 
 
-def display_address(value: Any) -> dict[str, Any]:
+def _require_address_shape(value: Any) -> None:
     if (
         not isinstance(value, dict) or set(value) != {"name", "address"}
         or value["name"] is not None and not isinstance(value["name"], str)
         or not isinstance(value["address"], str)
     ):
         raise unavailable("The operations adapter returned invalid incoming address metadata.")
+
+
+def v1_addresses(values: list[Any]) -> list[dict[str, str | None]]:
+    addresses = []
+    for value in values:
+        _require_address_shape(value)
+        try:
+            addresses.append(validate_public_address(value))
+        except PimcampError:
+            # The v1 address shape has no representation for display-only addresses.
+            continue
+    return addresses
+
+
+def display_address(value: Any) -> dict[str, Any]:
+    _require_address_shape(value)
     result = {
         key: None if text is None else _display_text(text)
         for key, text in value.items()
