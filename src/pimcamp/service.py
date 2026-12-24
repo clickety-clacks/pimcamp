@@ -346,7 +346,9 @@ def _attachment_content(item: dict[str, str]) -> dict[str, str]:
             f"The attachment file {item['path']} could not be read.",
         ) from exc
     content_type, encoding = mimetypes.guess_type(item["filename"])
-    if content_type is None or encoding is not None:
+    # message/* parts may not be base64-encoded (RFC 2046), so send them as
+    # opaque files.
+    if content_type is None or encoding is not None or content_type.startswith("message/"):
         content_type = "application/octet-stream"
     return {
         "filename": item["filename"],
