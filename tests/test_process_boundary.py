@@ -1,5 +1,6 @@
 """Separate-process acceptance checks for the public stdio boundary."""
 
+import base64
 import hashlib
 import json
 import os
@@ -19,6 +20,10 @@ EXECUTABLE = ROOT / "pimcamp"
 PORT_ADAPTER = ROOT / "tests" / "support" / "operations_adapter.py"
 OBSERVATION_ADAPTER = ROOT / "tests" / "support" / "observation_adapter.py"
 REPLACEMENT_ADAPTER = ROOT / "tests" / "support" / "replacement_adapter.py"
+PDF_BYTES = (
+    b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"
+    b"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+)
 ALL_GRANTS = ["list", "read", "compose", "reply", "send", "junk", "subscribe_new_mail"]
 
 
@@ -319,6 +324,239 @@ class BoundaryCase(unittest.TestCase):
         conflict = self.invoke("send", changed)
         self.assertEqual("conflict", self.value(conflict)["code"])
         self.assertEqual(1, len(self.calls_for("send")))
+
+    def write_attachment_files(self) -> dict[str, bytes]:
+        files = {
+            "report.pdf": PDF_BYTES,
+            "notes.txt": "Line one\nLine two \u2713\n".encode("utf-8"),
+            "export.bin": bytes(range(256)),
+        }
+        for name, content in files.items():
+            (self.root / name).write_bytes(content)
+        return files
+
+    def submitted_message(self, call: dict[str, object]) -> object:
+        """Build the outgoing message from the recorded port request.
+
+        The recorded request is what Pimcamp handed its operations port. The
+        Himalaya adapter then builds the RFC 5322 message from it; only the
+        final SMTP submission is intercepted, as in the adapter unit checks.
+        """
+        from email import policy
+        from email.parser import BytesParser
+        from unittest.mock import patch
+
+        sys.path.insert(0, str(ROOT / "src"))
+        from pimcamp.config import HimalayaConfig
+        from pimcamp.himalaya import HimalayaOperationsAdapter
+
+        adapter = HimalayaOperationsAdapter(
+            HimalayaConfig(
+                kind="himalaya",
+                executable="/missing/himalaya",
+                account="boundary-test",
+                config_paths=(),
+                inbox="INBOX",
+                junk_mailbox=None,
+                sender={"name": "Sender", "address": "sender@example.test"},
+                raw={},
+            )
+        )
+        submissions: list[tuple[list[str], bytes | None]] = []
+
+        def capture(args: list[str], raw: bytes | None, _deadline: float, **_kwargs: object) -> dict[str, str]:
+            submissions.append((args, raw))
+            return {"message": "Message successfully sent"}
+
+        payload = {"composition": call["composition"], "threading": call["threading"]}
+        if "attachments" in call:
+            payload["attachments"] = call["attachments"]
+        with patch.object(adapter, "_run_json", side_effect=capture):
+            result = adapter.call("send", payload, time.monotonic() + 5, mutation=True)
+        self.assertEqual({"status": "sent"}, result)
+        self.assertEqual(1, len(submissions))
+        return BytesParser(policy=policy.default).parsebytes(submissions[0][1] or b"")
+
+    def assert_message_attachments(
+        self, mail: object, expected: list[tuple[str, str, bytes]], body: str
+    ) -> None:
+        self.assertEqual("multipart/mixed", mail.get_content_type())
+        self.assertEqual(body + "\r\n", mail.get_body(("plain",)).get_content())
+        found = [
+            (part.get_filename(), part.get_content_type(), part.get_payload(decode=True))
+            for part in mail.iter_attachments()
+        ]
+        self.assertEqual(expected, found)
+
+    def test_compose_send_attaches_a_pdf_and_more_files(self) -> None:
+        files = self.write_attachment_files()
+        self.update_adapter_state(capture_send=True)
+        input_value = composition_input()
+        input_value["attachments"] = [
+            {"path": str(self.root / "report.pdf")},
+            {"path": str(self.root / "notes.txt")},
+            {"path": str(self.root / "export.bin"), "filename": "Q3 export \u00e9t\u00e9.dat"},
+        ]
+        composed = self.invoke("compose", input_value)
+        self.assertEqual(0, composed.returncode, composed.stderr)
+        composition = self.value(composed)["result"]
+        self.assertEqual(
+            {
+                **composition_value(),
+                "attachments": [
+                    {"path": str(self.root / "report.pdf"), "filename": "report.pdf"},
+                    {"path": str(self.root / "notes.txt"), "filename": "notes.txt"},
+                    {"path": str(self.root / "export.bin"), "filename": "Q3 export \u00e9t\u00e9.dat"},
+                ],
+            },
+            composition,
+        )
+        self.assertEqual(0, self.call_count())
+
+        send_value = {
+            "composition": composition,
+            "mutation_id": "550e8400-e29b-41d4-a716-446655440040",
+        }
+        sent = self.invoke("send", send_value)
+        self.assertEqual(0, sent.returncode, sent.stderr)
+        self.assertEqual(
+            {"status": "sent", "mutation_id": send_value["mutation_id"]},
+            self.value(sent)["result"],
+        )
+        calls = self.calls_for("send")
+        self.assertEqual(1, len(calls))
+        self.assertEqual(composition, calls[0]["composition"])
+        self.assertEqual(
+            [
+                ("report.pdf", "application/pdf", files["report.pdf"]),
+                ("notes.txt", "text/plain", files["notes.txt"]),
+                ("Q3 export \u00e9t\u00e9.dat", "application/octet-stream", files["export.bin"]),
+            ],
+            [
+                (item["filename"], item["content_type"], base64.b64decode(item["content_base64"]))
+                for item in calls[0]["attachments"]
+            ],
+        )
+        self.assert_message_attachments(
+            self.submitted_message(calls[0]),
+            [
+                ("report.pdf", "application/pdf", files["report.pdf"]),
+                ("notes.txt", "text/plain", files["notes.txt"]),
+                ("Q3 export \u00e9t\u00e9.dat", "application/octet-stream", files["export.bin"]),
+            ],
+            "Ready",
+        )
+
+        # The receipt replays without rereading files or submitting again.
+        for name in files:
+            (self.root / name).unlink()
+        replayed = self.invoke("send", send_value)
+        self.assertEqual(self.value(sent), self.value(replayed))
+        self.assertEqual(1, len(self.calls_for("send")))
+        changed = json.loads(json.dumps(send_value))
+        changed["composition"]["attachments"].pop()
+        conflict = self.invoke("send", changed)
+        self.assertEqual("conflict", self.value(conflict)["code"])
+        self.assertEqual(1, len(self.calls_for("send")))
+
+    def test_reply_send_attaches_files_and_keeps_threading(self) -> None:
+        files = self.write_attachment_files()
+        self.update_adapter_state(capture_send=True)
+        listed = self.value(self.invoke("list", {"limit": 1}))["result"]
+        message_ref = listed["messages"][0]["message_ref"]
+        relative = os.path.relpath(self.root / "notes.txt")
+        reply = self.invoke(
+            "reply",
+            {
+                "message_ref": message_ref,
+                "body_text": "Signed copy attached",
+                "attachments": [
+                    {"path": str(self.root / "report.pdf"), "filename": "signed.pdf"},
+                    {"path": relative},
+                ],
+            },
+        )
+        self.assertEqual(0, reply.returncode, reply.stderr)
+        composition = self.value(reply)["result"]
+        self.assertEqual(
+            [
+                {"path": str(self.root / "report.pdf"), "filename": "signed.pdf"},
+                {"path": str(self.root / "notes.txt"), "filename": "notes.txt"},
+            ],
+            composition["attachments"],
+        )
+        self.assertEqual(message_ref, composition["reply_to_message_ref"])
+        sent = self.invoke(
+            "send",
+            {"composition": composition, "mutation_id": "550e8400-e29b-41d4-a716-446655440041"},
+        )
+        self.assertEqual(0, sent.returncode, sent.stderr)
+        calls = self.calls_for("send")
+        self.assertEqual(1, len(calls))
+        self.assertTrue(calls[0]["threading_present"])
+        mail = self.submitted_message(calls[0])
+        self.assertEqual("thread-token", str(mail["In-Reply-To"]))
+        self.assertEqual("Re: Status", str(mail["Subject"]))
+        self.assert_message_attachments(
+            mail,
+            [
+                ("signed.pdf", "application/pdf", files["report.pdf"]),
+                ("notes.txt", "text/plain", files["notes.txt"]),
+            ],
+            "Signed copy attached",
+        )
+
+    def test_sends_without_attachments_keep_existing_shapes(self) -> None:
+        self.update_adapter_state(capture_send=True)
+        composed = self.value(self.invoke("compose", composition_input()))["result"]
+        self.assertEqual(composition_value(), composed)
+        sent = self.invoke(
+            "send",
+            {"composition": composed, "mutation_id": "550e8400-e29b-41d4-a716-446655440042"},
+        )
+        self.assertEqual(
+            {"status": "sent", "mutation_id": "550e8400-e29b-41d4-a716-446655440042"},
+            self.value(sent)["result"],
+        )
+
+        listed = self.value(self.invoke("list", {"limit": 1}))["result"]
+        message_ref = listed["messages"][0]["message_ref"]
+        reply = self.value(
+            self.invoke("reply", {"message_ref": message_ref, "body_text": "Plain"})
+        )["result"]
+        self.assertEqual(
+            {"kind", "to", "cc", "bcc", "subject", "body_text", "reply_to_message_ref"},
+            set(reply),
+        )
+        self.invoke(
+            "send",
+            {"composition": reply, "mutation_id": "550e8400-e29b-41d4-a716-446655440043"},
+        )
+        calls = self.calls_for("send")
+        self.assertEqual(2, len(calls))
+        for call, body in zip(calls, ("Ready", "Plain")):
+            self.assertEqual(["composition", "threading"], call["payload_keys"])
+            self.assertNotIn("attachments", call["composition"])
+            mail = self.submitted_message(call)
+            self.assertEqual("text/plain", mail.get_content_type())
+            self.assertEqual(body + "\r\n", mail.get_content())
+            self.assertEqual([], list(mail.iter_attachments()))
+
+    def test_unreadable_attachment_is_an_ordinary_error_before_submission(self) -> None:
+        missing = self.root / "missing.pdf"
+        input_value = composition_input()
+        input_value["attachments"] = [{"path": str(missing)}]
+        composition = self.value(self.invoke("compose", input_value))["result"]
+        failed = self.invoke(
+            "send",
+            {"composition": composition, "mutation_id": "550e8400-e29b-41d4-a716-446655440044"},
+        )
+        self.assertEqual(1, failed.returncode)
+        error = self.value(failed)
+        self.assertEqual("invalid_request", error["code"])
+        self.assertFalse(error["retryable"])
+        self.assertIn(str(missing), error["message"])
+        self.assertEqual(0, len(self.calls_for("send")))
 
     def test_concurrent_send_has_one_claim_and_canonical_request_equality(self) -> None:
         pause_file = self.root / "release-send"

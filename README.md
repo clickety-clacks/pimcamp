@@ -137,7 +137,7 @@ The public `pimcamp.v1` operation surface contains seven capabilities:
 2. `read` — retrieve the current form of a selected message.
 3. `compose` — create a structured composition without sending it.
 4. `reply` — create a structured reply from the current source message.
-5. `send` — send a composition or reply.
+5. `send` — send a composition or reply, including any attached files.
 6. `junk` — file a selected message as junk by the strongest supported method.
 7. `subscribe_new_mail` — stream normalized new-mail observations so a client
    can retrieve authoritative state through Pimcamp.
@@ -483,6 +483,20 @@ The real operations adapter targets Himalaya 2.1.0 source commit
   }
 }
 ```
+
+`compose` and `reply` accept an optional `attachments` list. Each entry has a
+local file `path` and an optional `filename` shown to the recipient (default:
+the file's own name), for example
+`"attachments":[{"path":"/path/to/report.pdf"},{"path":"/path/to/data.bin","filename":"export.csv"}]`.
+The returned composition repeats the list with absolute paths and filled-in
+filenames; requests that omit `attachments` get exactly the composition shape
+they did before. `send` reads each file after it claims the mutation receipt
+and before the adapter call begins, so an unreadable file is an
+`invalid_request` and nothing is submitted. The operations port then receives an
+additional `attachments` array of `{filename, content_type, content_base64}`
+objects alongside `composition` and `threading`; the content type follows the
+filename extension and falls back to `application/octet-stream`. The Himalaya
+adapter turns each entry into a MIME attachment on the outgoing message.
 
 The Himalaya adapter uses explicit SMTP envelope recipients. It does not place
 `Bcc` in the RFC 5322 headers. It reports `move_to_junk` only when deployment

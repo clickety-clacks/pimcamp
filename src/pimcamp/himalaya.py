@@ -5,6 +5,7 @@ bbdfb09b8b8841a509df463a80066531fb81af04 and its locked pimalaya-cli 0.2.4
 printer. Parser fixtures must still come from a real credentialed capture.
 """
 
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email import policy
@@ -517,7 +518,9 @@ class HimalayaOperationsAdapter:
         composition = payload["composition"]
         sender = payload.get("sender", self.config.sender)
         try:
-            raw = self._message(composition, payload["threading"], sender)
+            raw = self._message(
+                composition, payload["threading"], sender, payload.get("attachments", [])
+            )
         except PimcampError:
             raise
         except Exception as exc:
@@ -568,6 +571,7 @@ class HimalayaOperationsAdapter:
         composition: dict[str, Any],
         threading_context: dict[str, Any] | None,
         sender: dict[str, str | None] | None = None,
+        attachments: list[dict[str, str]] | None = None,
     ) -> bytes:
         message = EmailMessage(policy=policy.SMTP)
         sender = sender or self.config.sender
@@ -599,6 +603,14 @@ class HimalayaOperationsAdapter:
                 message["In-Reply-To"] = source_id
                 message["References"] = " ".join([*references, source_id])
         message.set_content(composition["body_text"])
+        for attachment in attachments or []:
+            maintype, _, subtype = attachment["content_type"].partition("/")
+            message.add_attachment(
+                base64.b64decode(attachment["content_base64"], validate=True),
+                maintype=maintype,
+                subtype=subtype,
+                filename=attachment["filename"],
+            )
         return message.as_bytes()
 
     def _run_json(

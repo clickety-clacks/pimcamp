@@ -1,6 +1,7 @@
 """Closed request and public-value validation."""
 
 from datetime import date, datetime
+from pathlib import PurePath
 import re
 import uuid
 from typing import Any
@@ -12,8 +13,8 @@ from .errors import invalid
 _OPERATIONS = {
     "list": ({"limit"}, {"cursor"}),
     "read": ({"message_ref"}, set()),
-    "compose": ({"to", "cc", "bcc", "subject", "body_text"}, set()),
-    "reply": ({"message_ref", "body_text"}, set()),
+    "compose": ({"to", "cc", "bcc", "subject", "body_text"}, {"attachments"}),
+    "reply": ({"message_ref", "body_text"}, {"attachments"}),
     "send": ({"composition", "mutation_id"}, set()),
     "junk": ({"message_ref", "mutation_id"}, set()),
     "subscribe_new_mail": (set(), set()),
@@ -109,10 +110,26 @@ def _subject(value: Any) -> str:
     return subject
 
 
+def _attachment(value: Any) -> dict[str, str]:
+    item = _object(value, {"path"}, {"filename"})
+    path = _nonempty_string(item["path"])
+    filename = (
+        _nonempty_string(item["filename"]) if "filename" in item else PurePath(path).name
+    )
+    return {"path": path, "filename": filename}
+
+
+def _attachments(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        raise invalid()
+    return [_attachment(item) for item in value]
+
+
 def _composition(value: Any) -> dict[str, Any]:
     item = _object(
         value,
         {"kind", "to", "cc", "bcc", "subject", "body_text", "reply_to_message_ref"},
+        {"attachments"},
     )
     kind = _string(item["kind"])
     if kind not in {"new", "reply"}:
@@ -125,7 +142,7 @@ def _composition(value: Any) -> dict[str, Any]:
     reply_ref = _nullable_string(item["reply_to_message_ref"])
     if (kind == "new" and reply_ref is not None) or (kind == "reply" and reply_ref is None):
         raise invalid()
-    return {
+    composition = {
         "kind": kind,
         "to": to,
         "cc": cc,
@@ -134,6 +151,9 @@ def _composition(value: Any) -> dict[str, Any]:
         "body_text": _string(item["body_text"]),
         "reply_to_message_ref": reply_ref,
     }
+    if "attachments" in item:
+        composition["attachments"] = _attachments(item["attachments"])
+    return composition
 
 
 def validate_envelope(operation: str, value: Any) -> tuple[str | None, dict[str, Any]]:
@@ -257,12 +277,16 @@ def validate_input(operation: str, value: dict[str, Any]) -> dict[str, Any]:
         return {"message_ref": _string(value["message_ref"])}
     if operation == "compose":
         composition = _composition({"kind": "new", "reply_to_message_ref": None, **value})
-        return {key: composition[key] for key in ("to", "cc", "bcc", "subject", "body_text")}
+        fields = ("to", "cc", "bcc", "subject", "body_text", "attachments")
+        return {key: composition[key] for key in fields if key in composition}
     if operation == "reply":
-        return {
+        result = {
             "message_ref": _string(value["message_ref"]),
             "body_text": _string(value["body_text"]),
         }
+        if "attachments" in value:
+            result["attachments"] = _attachments(value["attachments"])
+        return result
     if operation == "send":
         return {
             "composition": _composition(value["composition"]),
