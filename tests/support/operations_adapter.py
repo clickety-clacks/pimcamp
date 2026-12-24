@@ -32,6 +32,9 @@ def main() -> int:
         if state.get("capture_send"):
             call["composition"] = request["composition"]
             call["threading"] = request["threading"]
+            call["payload_keys"] = sorted(request)
+            if "attachments" in request:
+                call["attachments"] = request["attachments"]
     if operation == "move":
         call.update(source_folder=request["source_folder"], destination_folder=request["destination_folder"])
     if operation == "read":

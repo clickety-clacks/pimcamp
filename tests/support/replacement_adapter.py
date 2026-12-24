@@ -41,6 +41,12 @@ def operate(
     evidence: dict[str, object] = {"operation": operation}
     if operation == "send":
         evidence["threading_present"] = request.get("threading") is not None
+        if state.get("capture_send"):
+            evidence["composition"] = request["composition"]
+            evidence["threading"] = request["threading"]
+            evidence["payload_keys"] = sorted(request)
+            if "attachments" in request:
+                evidence["attachments"] = request["attachments"]
     record(calls_path, evidence)
     selected = state.get("behavior", {}).get(operation)
 

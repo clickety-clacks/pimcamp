@@ -1,6 +1,9 @@
 """The seven-capability application boundary."""
 
+import base64
 import hashlib
+import mimetypes
+import os
 import time
 from typing import Any
 
@@ -156,7 +159,7 @@ class Service:
         return result
 
     def compose(self, value: dict[str, Any]) -> dict[str, Any]:
-        return {
+        composition = {
             "kind": "new",
             "to": value["to"],
             "cc": value["cc"],
@@ -165,6 +168,7 @@ class Service:
             "body_text": value["body_text"],
             "reply_to_message_ref": None,
         }
+        return _with_attachments(composition, value)
 
     def reply(self, value: dict[str, Any]) -> dict[str, Any]:
         source = self._read_internal(value["message_ref"])
@@ -174,7 +178,7 @@ class Service:
         subject = source["subject"]
         if not subject[:3].lower() == "re:":
             subject = f"Re: {subject}"
-        return {
+        composition = {
             "kind": "reply",
             "to": [recipients[0]],
             "cc": [],
@@ -183,6 +187,7 @@ class Service:
             "body_text": value["body_text"],
             "reply_to_message_ref": value["message_ref"],
         }
+        return _with_attachments(composition, value)
 
     def send(self, value: dict[str, Any]) -> dict[str, Any]:
         deadline = self._deadline()
@@ -198,10 +203,14 @@ class Service:
                     composition["reply_to_message_ref"], deadline
                 )
                 threading = source["threading"]
+            payload = {"composition": composition, "threading": threading}
+            if "attachments" in composition:
+                payload["attachments"] = [
+                    _attachment_content(item) for item in composition["attachments"]
+                ]
             recorded = mutation.mark_call_began()
             if recorded is not None:
                 return replay(recorded)
-            payload = {"composition": composition, "threading": threading}
             result = self.operations.call("send", payload, deadline, mutation=True)
             if not isinstance(result, dict) or result != {"status": "sent"}:
                 raise PimcampError(
@@ -314,6 +323,36 @@ class Service:
         if self.state is None:
             raise unavailable("Pimcamp private state is unavailable.")
         return self.state
+
+
+def _with_attachments(
+    composition: dict[str, Any], value: dict[str, Any]
+) -> dict[str, Any]:
+    if "attachments" in value:
+        composition["attachments"] = [
+            {"path": os.path.abspath(item["path"]), "filename": item["filename"]}
+            for item in value["attachments"]
+        ]
+    return composition
+
+
+def _attachment_content(item: dict[str, str]) -> dict[str, str]:
+    try:
+        with open(item["path"], "rb") as stream:
+            content = stream.read()
+    except OSError as exc:
+        raise PimcampError(
+            "invalid_request",
+            f"The attachment file {item['path']} could not be read.",
+        ) from exc
+    content_type, encoding = mimetypes.guess_type(item["filename"])
+    if content_type is None or encoding is not None:
+        content_type = "application/octet-stream"
+    return {
+        "filename": item["filename"],
+        "content_type": content_type,
+        "content_base64": base64.b64encode(content).decode("ascii"),
+    }
 
 
 def _adapter_address(value: Any) -> dict[str, str | None]:
