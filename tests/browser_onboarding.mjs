@@ -1,5 +1,6 @@
 // Optional preview review: node tests/browser_onboarding.mjs /path/to/preview
 // Uses installed Chromium and Node's WebSocket; no package downloads required.
+import { exerciseMail } from './browser_mail.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,6 +15,7 @@ for (const name of ['index.html', 'styles.css', 'app.js']) {
 const profile = await mkdtemp(join(tmpdir(), 'pimcamp-ui-browser-'));
 const output = await mkdtemp(join(tmpdir(), 'pimcamp-ui-review-'));
 const browser = spawn(process.env.PIMCAMP_REVIEW_BROWSER || 'chromium', ['--headless', '--disable-gpu', '--no-first-run',
+  ...(process.env.PIMCAMP_REVIEW_MAIL_URL ? ['--allow-insecure-localhost'] : []),
   '--no-default-browser-check', '--remote-debugging-port=0',
   `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 let socket;
@@ -147,6 +149,9 @@ try {
               cookieHttpOnly:true, completionWithoutNotificationWarning:true, accountListingRedacted:true,
               googleRegistrationImport:true, googleRegistrationPreservesAccount:true, googleRegistrationReturnsToConsent:true};
     })()`);
+    if (process.env.PIMCAMP_REVIEW_MAIL_URL) {
+      await exerciseMail(call, evaluate, process.env.PIMCAMP_REVIEW_MAIL_URL);
+    }
     assert.deepEqual(errors, [], 'Uncaught live browser exceptions');
     await writeFile(join(output, 'live-fixture-results.json'), JSON.stringify(result, null, 2));
     console.log(`Passed ${Object.keys(result).length} browser-to-server fixture checks. No real mail or keys used. Artifacts: ${output}`);

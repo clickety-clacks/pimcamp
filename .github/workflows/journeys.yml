@@ -1,0 +1,15 @@
+name: Offline product journeys
+on: [pull_request, push]
+permissions:
+  contents: read
+jobs:
+  journeys:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: scripts/test-journeys ci

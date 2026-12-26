@@ -1,0 +1,24 @@
+#!/bin/bash
+# Build the committed source snapshot for the shared runner or a disposable CI job.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+input=$stage/org-e2e/inputs
+mkdir -p "$input"
+revision=$(git rev-parse HEAD)
+git archive "$revision" | gzip > "$input/source.tar.gz"
+git show "$revision:org-e2e/journey.sh" > "$stage/org-e2e/journey.sh"
+printf '%s\n' "$revision" > "$input/revision"
+case "${1:-linux}" in
+    linux)
+        runner=${ORG_E2E_RUNNER:?Set ORG_E2E_RUNNER to the shared org-e2e bootstrap}
+        python3 "$runner" init "$stage"
+        if (( $# )); then shift; fi
+        python3 "$runner" run "$stage" linux "$@"
+        ;;
+    ci)
+        ORG_E2E_WORK="$stage" ORG_E2E_INPUTS="$input" bash "$stage/org-e2e/journey.sh"
+        ;;
+    *) echo 'Usage: scripts/test-journeys [linux [runner options] | ci]' >&2; exit 2 ;;
+esac
