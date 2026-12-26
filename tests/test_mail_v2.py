@@ -141,7 +141,7 @@ class MailV2Case(unittest.TestCase):
             if (value := json.loads(line))["operation"] == operation
         ]
 
-    def invoke(self, operation: str, input_value: dict[str, object]) -> dict[str, object]:
+    def invoke(self, operation: str, input_value: dict[str, object], timeout: float = 5) -> dict[str, object]:
         envelope = {
             "contract_version": "pimcamp.v2",
             "client_credential": self.credential,
@@ -157,7 +157,7 @@ class MailV2Case(unittest.TestCase):
             stderr=subprocess.PIPE,
             env=environment,
             check=False,
-            timeout=5,
+            timeout=timeout,
         )
         self.assertEqual(1, len(result.stdout.splitlines()), result.stderr)
         return json.loads(result.stdout)

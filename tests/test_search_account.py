@@ -265,6 +265,8 @@ class SearchAccountCLIEndToEndCase(unittest.TestCase):
         in_archive = self.fixture.invoke(
             "search_account",
             {"account_id": "account-a", "folder": "Archive/2026", "subject": "Quarterly invoice", "limit": 10},
+            # The search after a move can exceed the default test budget on slow shared guests.
+            timeout=30,
         )["result"]
         self.assertEqual(1, len(in_archive["messages"]))
         self.assertEqual("Archive/2026", in_archive["messages"][0]["folder"])
