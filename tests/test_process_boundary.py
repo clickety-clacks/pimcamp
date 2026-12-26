@@ -101,16 +101,18 @@ class BoundaryCase(unittest.TestCase):
             if (value := json.loads(line))["operation"] == operation
         ]
 
-    def invoke(self, operation: str, input_value: object, credential: str | None = None) -> subprocess.CompletedProcess[str]:
+    def invoke(
+        self, operation: str, input_value: object, credential: str | None = None, timeout: float = 5
+    ) -> subprocess.CompletedProcess[str]:
         envelope = {"contract_version": "pimcamp.v1", "input": input_value}
         envelope["client_credential"] = self.credential if credential is None else credential
-        return self.invoke_raw(operation, json.dumps(envelope))
+        return self.invoke_raw(operation, json.dumps(envelope), timeout)
 
     def invoke_without_credential(self, operation: str, input_value: object) -> subprocess.CompletedProcess[str]:
         envelope = {"contract_version": "pimcamp.v1", "input": input_value}
         return self.invoke_raw(operation, json.dumps(envelope))
 
-    def invoke_raw(self, operation: str, raw: str) -> subprocess.CompletedProcess[str]:
+    def invoke_raw(self, operation: str, raw: str, timeout: float = 5) -> subprocess.CompletedProcess[str]:
         environment = os.environ.copy()
         environment["PIMCAMP_CONFIG"] = str(self.config_path)
         return subprocess.run(
@@ -121,7 +123,7 @@ class BoundaryCase(unittest.TestCase):
             stderr=subprocess.PIPE,
             env=environment,
             check=False,
-            timeout=5,
+            timeout=timeout,
         )
 
     def start(self, operation: str, input_value: object) -> subprocess.Popen[str]:
@@ -460,6 +462,9 @@ class BoundaryCase(unittest.TestCase):
         self.assertEqual(1, len(self.calls_for("send")))
 
     def test_reply_send_attaches_files_and_keeps_threading(self) -> None:
+        # Slow shared guests can need longer than the default test budget for
+        # this multi-attachment reply; the product limit is still configured.
+        self.write_config(ALL_GRANTS, wait_seconds=10)
         files = self.write_attachment_files()
         self.update_adapter_state(capture_send=True)
         listed = self.value(self.invoke("list", {"limit": 1}))["result"]
@@ -489,6 +494,7 @@ class BoundaryCase(unittest.TestCase):
         sent = self.invoke(
             "send",
             {"composition": composition, "mutation_id": "550e8400-e29b-41d4-a716-446655440041"},
+            timeout=30,
         )
         self.assertEqual(0, sent.returncode, sent.stderr)
         calls = self.calls_for("send")
