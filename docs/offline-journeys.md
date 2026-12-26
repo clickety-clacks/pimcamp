@@ -2,13 +2,13 @@
 
 Every pull request and push builds a fresh harness from the tested Git revision
 and runs the native suites in a disposable Linux job. Use Python 3.12+,
-Node 24+ and Chromium. The log identifies the revision, individual test outcomes
+Node 24+, Chromium and OpenSSL. The log identifies the revision, individual test outcomes
 and each skip reason.
 
 | Subproject | Journey and existing coverage |
 | --- | --- |
 | v1 process CLI and agent skill | Python discovery runs test_process_boundary through the public executable with isolated operations and observation subprocesses. Adapter, receipt and identity suites exercise its backing runtime. The skill is a client guide for the same executable. |
-| v2 account mail CLI, HTTP service and reader/composer | Python discovery exercises mail operations and HTTP sessions. test_mail_ui.mjs drives the reader, draft, reply/forward and explicit-submit flows against local fixtures. |
+| v2 account mail CLI, HTTP service and reader/composer | Python discovery exercises mail operations and HTTP sessions. Node fixture checks cover drafts, reply/forward and explicit submission. Chromium follows a CLI-issued message link to the local HTTPS service, reads the fixture message, reviews and submits a reply, and the fixture adapter records exactly one threaded send. |
 | Setup service, installer and credential helpers | Python discovery exercises prefix installation, configuration, helper calls, HTTP and private credential storage. The isolated vault test reports a skip when its system packages are absent. |
 | Onboarding web client | onboarding_transport.mjs exercises cancellation, retry and setup recovery. Chromium follows the local launch handoff and saves and lists a synthetic account through the real HTTP service with fixture credential and protocol adapters. |
 

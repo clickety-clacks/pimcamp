@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import sys
 
+from support.mail_browser_fixture import mail_browser_fixture
+
 
 def run(*command, **options):
     print("+", *command, flush=True)
@@ -31,8 +33,11 @@ def main():
     ) as fixture:
         try:
             launch = json.loads(fixture.stdout.readline())
-            run("node", "tests/browser_onboarding.mjs",
-                env=dict(env, PIMCAMP_REVIEW_LAUNCH_FILE=launch["launch_file"]))
+            with mail_browser_fixture() as mail_url:
+                run("node", "tests/browser_onboarding.mjs", env=dict(
+                    env, PIMCAMP_REVIEW_LAUNCH_FILE=launch["launch_file"],
+                    PIMCAMP_REVIEW_MAIL_URL=mail_url,
+                ))
         finally:
             fixture.terminate()
             fixture.wait()
